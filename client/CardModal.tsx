@@ -1,0 +1,696 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import {
+  Icon,
+  Markdown,
+  Modal,
+  ScrollView,
+  TextInput,
+  copyText,
+  useToast,
+} from "@getpaseo/plugin/client/ui";
+import { useEffect, useRef, useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import {
+  CANONICAL_COLUMNS,
+  normalizeTag,
+  normalizeTags,
+  type BoardConfig,
+  type Card,
+  type CardStatus,
+} from "../shared/boards";
+import { StatusDot, getStatusVisual } from "./StatusDot";
+
+interface CardModalProps {
+  card: Card | null;
+  board: BoardConfig | undefined;
+  allTags: readonly string[];
+  theme: PluginTheme;
+  compact: boolean;
+  saving: boolean;
+  onClose: () => void;
+  onSave: (patch: {
+    boardSlug: string;
+    id: string;
+    title: string;
+    status: CardStatus;
+    tags: string[];
+    body: string;
+  }) => Promise<void>;
+  onToggleArchive: (card: Card) => Promise<void>;
+  onDelete: (card: Card) => Promise<void>;
+  onSendToAgent: (card: Card) => void;
+}
+
+export function CardModal({
+  card,
+  board,
+  allTags,
+  theme,
+  compact,
+  saving,
+  onClose,
+  onSave,
+  onToggleArchive,
+  onDelete,
+  onSendToAgent,
+}: CardModalProps) {
+  const toast = useToast();
+  const [title, setTitle] = useState("");
+  const [status, setStatus] = useState<CardStatus>("todo");
+  const [tags, setTags] = useState<string[]>([]);
+  const [tagDraft, setTagDraft] = useState("");
+  const [body, setBody] = useState("");
+  const [previewMode, setPreviewMode] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const lastLoadedKeyRef = useRef<string | null>(null);
+
+  const cardKey = card ? `${card.boardSlug}:${card.id}` : null;
+
+  useEffect(() => {
+    if (!card || !cardKey) {
+      lastLoadedKeyRef.current = null;
+      return;
+    }
+    if (lastLoadedKeyRef.current === cardKey) return;
+    lastLoadedKeyRef.current = cardKey;
+    setTitle(card.title);
+    setStatus(card.status);
+    setTags(card.tags);
+    setTagDraft("");
+    setBody(card.body);
+    setPreviewMode(card.body.trim().length > 0);
+    setConfirmDelete(false);
+  }, [card, cardKey]);
+
+  if (!card) {
+    if (compact) {
+      return (
+        <Modal title="Card" open={false} onOpenChange={() => onClose()}>
+          <Modal.Content>
+            <View />
+          </Modal.Content>
+        </Modal>
+      );
+    }
+    return null;
+  }
+
+  const badgeColor = board?.color ?? theme.colors.accent;
+  const suggestedTags = allTags.filter((t) => !tags.includes(t)).slice(0, 10);
+
+  const addDraftTag = () => {
+    const clean = normalizeTag(tagDraft);
+    if (!clean) return;
+    setTags((prev) => normalizeTags([...prev, clean]));
+    setTagDraft("");
+  };
+
+  const handleSave = async () => {
+    const trimmed = title.trim();
+    if (!trimmed) {
+      toast.error("Card title cannot be empty.");
+      return;
+    }
+    const finalTags = tagDraft.trim() ? normalizeTags([...tags, tagDraft]) : tags;
+    await onSave({
+      boardSlug: card.boardSlug,
+      id: card.id,
+      title: trimmed,
+      status,
+      tags: finalTags,
+      body,
+    });
+    onClose();
+  };
+
+  const quickActions = (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+      <View
+        style={{
+          backgroundColor: `${badgeColor}22`,
+          borderColor: `${badgeColor}66`,
+          borderWidth: 1,
+          borderRadius: 6,
+          paddingHorizontal: 8,
+          paddingVertical: 4,
+        }}
+      >
+        <Text style={{ color: badgeColor, fontSize: 12, fontWeight: "700" }}>{card.id}</Text>
+      </View>
+
+      <Pressable
+        onPress={() => onSendToAgent(card)}
+        accessibilityRole="button"
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 5,
+          paddingHorizontal: 10,
+          paddingVertical: 5,
+          borderRadius: 6,
+          backgroundColor: theme.colors.accent,
+        }}
+      >
+        <Icon name="Sparkles" size={13} color={theme.colors.accentForeground} />
+        <Text style={{ color: theme.colors.accentForeground, fontSize: 12, fontWeight: "600" }}>
+          Work on {card.id}
+        </Text>
+      </Pressable>
+
+      <Pressable
+        onPress={async () => {
+          try {
+            await copyText(card.id);
+            toast.show(`Copied ${card.id}`, { variant: "success" });
+          } catch {
+            toast.error("Could not copy to clipboard.");
+          }
+        }}
+        accessibilityRole="button"
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 4,
+          paddingHorizontal: 9,
+          paddingVertical: 5,
+          borderRadius: 6,
+          backgroundColor: theme.colors.surface2,
+        }}
+      >
+        <Icon name="Copy" size={12} color={theme.colors.foregroundMuted} />
+        <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>Copy ID</Text>
+      </Pressable>
+
+      <Pressable
+        onPress={async () => {
+          try {
+            await copyText(card.filePath);
+            toast.show("Copied markdown file path", { variant: "success" });
+          } catch {
+            toast.error("Could not copy file path.");
+          }
+        }}
+        accessibilityRole="button"
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 4,
+          paddingHorizontal: 9,
+          paddingVertical: 5,
+          borderRadius: 6,
+          backgroundColor: theme.colors.surface2,
+        }}
+      >
+        <Icon name="FileText" size={12} color={theme.colors.foregroundMuted} />
+        <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>Copy path</Text>
+      </Pressable>
+    </View>
+  );
+
+  const formFields = (
+    <View style={{ gap: 14 }}>
+      {compact ? quickActions : null}
+
+      {/* Title */}
+      <View style={{ gap: 5 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+          Title
+        </Text>
+        <TextInput
+          value={title}
+          onChangeText={setTitle}
+          placeholder="Task title"
+          placeholderTextColor={theme.colors.foregroundMuted}
+          style={{
+            color: theme.colors.foreground,
+            backgroundColor: theme.colors.surface1,
+            borderColor: theme.colors.border,
+            borderWidth: 1,
+            borderRadius: 8,
+            paddingHorizontal: 10,
+            paddingVertical: 8,
+            fontSize: 14,
+            fontWeight: "600",
+          }}
+        />
+      </View>
+
+      {/* Canonical Status */}
+      <View style={{ gap: 6 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+          Stage
+        </Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {CANONICAL_COLUMNS.map((col) => {
+            const selected = status === col.id;
+            const visual = getStatusVisual(col.id, theme);
+            return (
+              <Pressable
+                key={col.id}
+                onPress={() => setStatus(col.id)}
+                accessibilityRole="button"
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 7,
+                  borderWidth: 1,
+                  borderColor: selected ? visual.activeBorderColor : theme.colors.border,
+                  backgroundColor: selected ? visual.activeBackgroundColor : theme.colors.surface1,
+                }}
+              >
+                <StatusDot status={col.id} theme={theme} size={8} />
+                <Text
+                  style={{
+                    color: selected ? theme.colors.foreground : theme.colors.foregroundMuted,
+                    fontSize: 12,
+                    fontWeight: selected ? "700" : "500",
+                  }}
+                >
+                  {col.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* Tags */}
+      <View style={{ gap: 6 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+          Tags (initiatives / sprints)
+        </Text>
+        {tags.length > 0 ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+            {tags.map((tag) => (
+              <Pressable
+                key={tag}
+                onPress={() => setTags((prev) => prev.filter((t) => t !== tag))}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove tag ${tag}`}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderRadius: 6,
+                  backgroundColor: theme.colors.surface2,
+                }}
+              >
+                <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>#{tag}</Text>
+                <Icon name="X" size={11} color={theme.colors.foregroundMuted} />
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          <TextInput
+            value={tagDraft}
+            onChangeText={setTagDraft}
+            onSubmitEditing={addDraftTag}
+            placeholder="Add tag (e.g. billing-v2)"
+            placeholderTextColor={theme.colors.foregroundMuted}
+            style={{
+              flex: 1,
+              color: theme.colors.foreground,
+              backgroundColor: theme.colors.surface1,
+              borderColor: theme.colors.border,
+              borderWidth: 1,
+              borderRadius: 7,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              fontSize: 13,
+            }}
+          />
+          <Pressable
+            onPress={addDraftTag}
+            accessibilityRole="button"
+            style={{
+              paddingHorizontal: 12,
+              justifyContent: "center",
+              borderRadius: 7,
+              backgroundColor: theme.colors.surface2,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+            }}
+          >
+            <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+              Add
+            </Text>
+          </Pressable>
+        </View>
+
+        {suggestedTags.length > 0 ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+            {suggestedTags.map((tag) => (
+              <Pressable
+                key={tag}
+                onPress={() => setTags((prev) => normalizeTags([...prev, tag]))}
+                style={{
+                  paddingHorizontal: 7,
+                  paddingVertical: 3,
+                  borderRadius: 5,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface0,
+                }}
+              >
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                  + #{tag}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+      </View>
+
+      {/* Description Markdown */}
+      <View style={{ gap: 6 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+            Notes (Markdown)
+          </Text>
+          <Pressable
+            onPress={() => setPreviewMode((prev) => !prev)}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              paddingHorizontal: 9,
+              paddingVertical: 4,
+              borderRadius: 5,
+              backgroundColor: theme.colors.surface2,
+            }}
+          >
+            <Icon
+              name={previewMode ? "Pencil" : "Eye"}
+              size={11}
+              color={theme.colors.foregroundMuted}
+            />
+            <Text style={{ color: theme.colors.foreground, fontSize: 11, fontWeight: "600" }}>
+              {previewMode ? "Edit" : "Preview"}
+            </Text>
+          </Pressable>
+        </View>
+
+        {previewMode ? (
+          compact ? (
+            <View
+              style={{
+                paddingTop: 4,
+              }}
+            >
+              <Markdown>{body.trim() || "*No notes yet.*"}</Markdown>
+            </View>
+          ) : (
+            <View
+              style={{
+                minHeight: 160,
+                padding: 18,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.surface1,
+              }}
+            >
+              <Markdown>{body.trim() || "*No notes yet.*"}</Markdown>
+            </View>
+          )
+        ) : (
+          <TextInput
+            value={body}
+            onChangeText={setBody}
+            multiline
+            placeholder="Write acceptance criteria, links, or notes for coding agents..."
+            placeholderTextColor={theme.colors.foregroundMuted}
+            textAlignVertical="top"
+            style={{
+              minHeight: compact ? 160 : 260,
+              color: theme.colors.foreground,
+              backgroundColor: theme.colors.surface1,
+              borderColor: theme.colors.border,
+              borderWidth: 1,
+              borderRadius: 8,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              fontSize: 13,
+              lineHeight: 20,
+            }}
+          />
+        )}
+      </View>
+    </View>
+  );
+
+  const footerActions = (
+    <View
+      style={{
+        flexDirection: "row",
+        flexWrap: "wrap",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Pressable
+          disabled={saving}
+          onPress={async () => {
+            await onToggleArchive(card);
+            onClose();
+          }}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 5,
+            paddingHorizontal: 10,
+            paddingVertical: 7,
+            borderRadius: 7,
+            backgroundColor: theme.colors.surface2,
+          }}
+        >
+          <Icon
+            name={card.archived ? "ArchiveRestore" : "Archive"}
+            size={13}
+            color={theme.colors.foregroundMuted}
+          />
+          <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+            {card.archived ? "Unarchive" : "Archive"}
+          </Text>
+        </Pressable>
+
+        <Pressable
+          disabled={saving}
+          onPress={async () => {
+            if (!confirmDelete) {
+              setConfirmDelete(true);
+              return;
+            }
+            await onDelete(card);
+            onClose();
+          }}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 5,
+            paddingHorizontal: 10,
+            paddingVertical: 7,
+            borderRadius: 7,
+            backgroundColor: confirmDelete ? theme.colors.statusDanger : theme.colors.surface2,
+          }}
+        >
+          <Icon
+            name="Trash2"
+            size={13}
+            color={confirmDelete ? "#FFFFFF" : theme.colors.statusDanger}
+          />
+          <Text
+            style={{
+              color: confirmDelete ? "#FFFFFF" : theme.colors.statusDanger,
+              fontSize: 12,
+              fontWeight: "600",
+            }}
+          >
+            {confirmDelete ? "Confirm delete" : "Delete"}
+          </Text>
+        </Pressable>
+      </View>
+
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Pressable
+          onPress={onClose}
+          style={{
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderRadius: 7,
+            backgroundColor: theme.colors.surface2,
+          }}
+        >
+          <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
+            Cancel
+          </Text>
+        </Pressable>
+        <Pressable
+          disabled={saving}
+          onPress={() => void handleSave()}
+          style={{
+            paddingHorizontal: 14,
+            paddingVertical: 8,
+            borderRadius: 7,
+            backgroundColor: theme.colors.accent,
+            opacity: saving ? 0.6 : 1,
+          }}
+        >
+          <Text
+            style={{
+              color: theme.colors.accentForeground,
+              fontSize: 13,
+              fontWeight: "700",
+            }}
+          >
+            {saving ? "Saving..." : "Save"}
+          </Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+
+  // Mobile / compact: use Paseo's native bottom-sheet Modal
+  if (compact) {
+    return (
+      <Modal
+        title={`${card.id}${board ? ` · ${board.name}` : ""}`}
+        open={Boolean(card)}
+        onOpenChange={(open) => {
+          if (!open) onClose();
+        }}
+      >
+        <Modal.Content
+          contentContainerStyle={{
+            paddingHorizontal: 16,
+            paddingTop: 12,
+            paddingBottom: 20,
+            gap: 14,
+          }}
+        >
+          <View style={{ gap: 14 }}>
+            {formFields}
+            <View
+              style={{
+                paddingTop: 10,
+                borderTopWidth: 1,
+                borderTopColor: theme.colors.border,
+              }}
+            >
+              {footerActions}
+            </View>
+          </View>
+        </Modal.Content>
+      </Modal>
+    );
+  }
+
+  // Desktop / wide: generous centered dialog for comfortable Markdown reading
+  return (
+    <View
+      style={{
+        position: "absolute",
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+        zIndex: 50,
+        justifyContent: "center",
+        alignItems: "center",
+        padding: 24,
+      }}
+    >
+      <Pressable
+        onPress={onClose}
+        accessibilityRole="button"
+        accessibilityLabel="Close card dialog"
+        style={{
+          position: "absolute",
+          top: 0,
+          right: 0,
+          bottom: 0,
+          left: 0,
+          backgroundColor: "rgba(0, 0, 0, 0.56)",
+        }}
+      />
+
+      <View
+        style={{
+          width: "92%",
+          maxWidth: 880,
+          maxHeight: "92%",
+          backgroundColor: theme.colors.surface0,
+          borderColor: theme.colors.border,
+          borderWidth: 1,
+          borderRadius: 14,
+          overflow: "hidden",
+        }}
+      >
+        {/* Pinned Header */}
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            paddingHorizontal: 20,
+            paddingVertical: 14,
+            borderBottomWidth: 1,
+            borderBottomColor: theme.colors.border,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", flex: 1 }}>
+            <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>
+              {card.id}
+              {board ? ` · ${board.name}` : ""}
+            </Text>
+            {quickActions}
+          </View>
+
+          <Pressable
+            onPress={onClose}
+            accessibilityRole="button"
+            accessibilityLabel="Close"
+            style={{
+              padding: 6,
+              borderRadius: 7,
+              backgroundColor: theme.colors.surface1,
+            }}
+          >
+            <Icon name="X" size={16} color={theme.colors.foregroundMuted} />
+          </Pressable>
+        </View>
+
+        {/* Scrollable Content */}
+        <ScrollView
+          style={{ flexShrink: 1 }}
+          contentContainerStyle={{ padding: 20 }}
+        >
+          {formFields}
+        </ScrollView>
+
+        {/* Pinned Footer */}
+        <View
+          style={{
+            paddingHorizontal: 20,
+            paddingVertical: 12,
+            borderTopWidth: 1,
+            borderTopColor: theme.colors.border,
+            backgroundColor: theme.colors.surface0,
+          }}
+        >
+          {footerActions}
+        </View>
+      </View>
+    </View>
+  );
+}
