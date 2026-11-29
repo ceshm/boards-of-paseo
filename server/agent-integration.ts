@@ -1,7 +1,7 @@
-import type { PaseoApi } from "@getpaseo/client";
 import {
   defineAgentTool,
   type AgentToolDefinition,
+  type PluginHandlerContext,
   type PluginHookAgent,
   type PluginServerContext,
 } from "@getpaseo/plugin/server";
@@ -19,6 +19,8 @@ import {
   type Card,
 } from "../shared/boards";
 import type { BoardsStore } from "./store";
+
+type PaseoApi = PluginHandlerContext["paseo"];
 
 export function extractCardsFromShellCommand(
   command: string,
