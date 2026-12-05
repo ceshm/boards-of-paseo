@@ -5,11 +5,18 @@ export const CARD_STATUSES = [
   "backlog",
   "todo",
   "in_progress",
-  "review",
+  "release",
   "done",
 ] as const;
 
 export type CardStatus = (typeof CARD_STATUSES)[number];
+
+export const CARD_SHAPES = ["space", "grab-bag"] as const;
+export type CardShape = (typeof CARD_SHAPES)[number];
+export const DEFAULT_CARD_SHAPE: CardShape = "space";
+
+/** Whose move it is on a card. `null` when the card is not in play (backlog, todo, done). */
+export type CardTurn = "agent" | "human" | null;
 
 export interface ColumnDefinition {
   readonly id: CardStatus;
@@ -22,7 +29,7 @@ export const CANONICAL_COLUMNS: readonly ColumnDefinition[] = [
   { id: "backlog", label: "Backlog", shortLabel: "Backlog", accent: "#7E8494" },
   { id: "todo", label: "Todo", shortLabel: "Todo", accent: "#D4D7DF" },
   { id: "in_progress", label: "In Progress", shortLabel: "Doing", accent: "#3B82F6" },
-  { id: "review", label: "Review", shortLabel: "Review", accent: "#22C55E" },
+  { id: "release", label: "Release", shortLabel: "Release", accent: "#22C55E" },
   { id: "done", label: "Done", shortLabel: "Done", accent: "#7E8494" },
 ] as const;
 
@@ -126,7 +133,7 @@ export function removeAgentCardLink(
 
 const FOCAL_STATUS_PRIORITY: Record<CardStatus, number> = {
   in_progress: 0,
-  review: 1,
+  release: 1,
   todo: 2,
   done: 3,
   backlog: 4,
@@ -134,7 +141,7 @@ const FOCAL_STATUS_PRIORITY: Record<CardStatus, number> = {
 
 const LIST_STATUS_PRIORITY: Record<CardStatus, number> = {
   in_progress: 0,
-  review: 1,
+  release: 1,
   todo: 2,
   backlog: 3,
   done: 4,
@@ -162,6 +169,57 @@ export function sortCardsForPillList(cards: readonly Card[]): Card[] {
     if (a.order !== b.order) return a.order - b.order;
     return a.id.localeCompare(b.id);
   });
+}
+
+export function cardKey(card: Pick<Card, "boardSlug" | "id">): string {
+  return `${card.boardSlug}:${card.id.toLowerCase()}`;
+}
+
+/**
+ * Derives whose turn it is on a card.
+ * - in_progress: the agent's turn while a linked agent is running, otherwise the human's
+ *   (including cards no agent ever touched).
+ * - release: always the human's turn (rollout is human work).
+ * - backlog / todo / done: not in play.
+ */
+export function deriveCardTurn(
+  card: Pick<Card, "boardSlug" | "id" | "status">,
+  agentTurnCardKeys: ReadonlySet<string>,
+): CardTurn {
+  if (card.status === "release") return "human";
+  if (card.status !== "in_progress") return null;
+  return agentTurnCardKeys.has(cardKey(card)) ? "agent" : "human";
+}
+
+/** True when the card belongs to the project, either as its home board or via `touches`. */
+export function cardInProject(card: Pick<Card, "boardSlug" | "touches">, slug: string): boolean {
+  return card.boardSlug === slug || card.touches.includes(slug);
+}
+
+export function normalizeCardShape(raw: unknown): CardShape {
+  if (typeof raw !== "string") return DEFAULT_CARD_SHAPE;
+  const key = raw.trim().toLowerCase().replace(/[\s_]+/g, "-");
+  if (key === "grab-bag" || key === "grabbag" || key === "bag") return "grab-bag";
+  return DEFAULT_CARD_SHAPE;
+}
+
+export function normalizeTouches(raw: readonly string[], homeSlug?: string): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    const slug = item.trim().toLowerCase();
+    if (!slug || slug === homeSlug || seen.has(slug)) continue;
+    seen.add(slug);
+    result.push(slug);
+  }
+  return result;
+}
+
+export function normalizeAsk(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.replace(/\s+/g, " ").trim();
+  if (!value || value === "null" || value === "~") return null;
+  return value;
 }
 
 export function getColumnByStatus(status: CardStatus): ColumnDefinition {
@@ -238,6 +296,9 @@ export const CardSchema = z.object({
   boardSlug: z.string().min(1),
   title: z.string().min(1),
   status: CardStatusSchema,
+  shape: z.enum(CARD_SHAPES),
+  touches: z.array(z.string()),
+  ask: z.string().nullable(),
   order: z.number(),
   tags: z.array(z.string()),
   archived: z.boolean(),
@@ -284,6 +345,8 @@ export const boardsSnapshotRpc = defineRpc({
     boardsDir: z.string(),
     boards: z.array(BoardConfigSchema),
     cards: z.array(CardSchema),
+    /** `cardKey()`s of cards with a linked agent currently running (agent's turn). */
+    agentTurnCardKeys: z.array(z.string()),
     gitStatus: GitBackupStatusSchema,
   }),
 });
@@ -337,6 +400,9 @@ export const createCardRpc = defineRpc({
     boardSlug: z.string().min(1),
     title: z.string().min(1),
     status: CardStatusSchema.optional(),
+    shape: z.enum(CARD_SHAPES).optional(),
+    touches: z.array(z.string()).optional(),
+    ask: z.string().nullable().optional(),
     tags: z.array(z.string()).optional(),
     body: z.string().optional(),
     position: z.enum(["top", "bottom"]).optional(),
@@ -353,6 +419,9 @@ export const updateCardRpc = defineRpc({
     id: z.string().min(1),
     title: z.string().min(1).optional(),
     status: CardStatusSchema.optional(),
+    shape: z.enum(CARD_SHAPES).optional(),
+    touches: z.array(z.string()).optional(),
+    ask: z.string().nullable().optional(),
     order: z.number().optional(),
     tags: z.array(z.string()).optional(),
     archived: z.boolean().optional(),

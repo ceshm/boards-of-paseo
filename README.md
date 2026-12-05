@@ -4,7 +4,12 @@ Local-first Markdown and Git Kanban boards for [Paseo](https://paseo.sh) — bui
 
 ## Features
 
-- **Five fixed canonical stages:** `Backlog` → `Todo` → `In Progress` → `Review` → `Done`, with Paseo-aligned theme-aware status dots (hollow ring for Backlog, foreground dot for Todo, blue for In Progress, green for Review, dimmed gray for Done).
+- **Five fixed canonical stages:** `Backlog` → `Todo` → `In Progress` → `Release` → `Done`, with Paseo-aligned theme-aware status dots (hollow ring for Backlog, foreground dot for Todo, blue for In Progress, green for Release, dimmed gray for Done).
+  - **In Progress** covers the whole agent ↔ human loop (work, check, feedback, repeat). There is no Review column.
+  - **Release** means accepted **and** merged; only the card's Rollout steps (deploys, migrations, dashboards, backfills) remain.
+  - **Done** means live.
+- **Cards are outcomes, not tickets:** each card is a self-contained space for one outcome (`shape: space`) or a themed batch of loose tasks (`shape: grab-bag`). A card can span projects via `touches`, and filtering by project matches the home board or `touches`.
+- **Whose turn:** in-progress cards show *Your turn* when no linked agent is running, and *Agent* while one is. Release cards are always your turn. An optional one-line `ask` says what the card needs from you, and **Waiting on me** filters the board down to your turn.
 - **Global & per-project views:**
   - **Boards (sidebar screen):** All projects' cards together with colored project badges, project multi-filter, `#tag` initiative/sprint filters, search, and Done-column archiving.
   - **Board (workspace tab):** Automatically matches each Paseo workspace to its board via normalized Git remote (`github.com/org/repo`, SSH and HTTPS treated identically) or folder name.
@@ -57,6 +62,9 @@ Each card is a plain Markdown file with YAML frontmatter:
 id: CAIM-1
 title: Replace Plaid with Stripe Financial Connections
 status: in_progress
+shape: space
+touches: [ancana-api]
+ask: "Check the sandbox bank-link flow and OK the merge"
 order: 1000
 tags: [bank-feeds, q4]
 archived: false
@@ -64,7 +72,20 @@ createdAt: 2026-11-23T16:37:52.495Z
 updatedAt: 2026-11-23T16:50:41.010Z
 ---
 
-Goal, scope, acceptance criteria, and agent notes...
+## Goal
+## Done when
+## Where the work lives
+## Plan
+## Decisions
+## Waiting on you
+## Rollout
+## Log
+```
+
+`touches` and `ask` are optional (omitted when empty). Legacy `status: review` is read as `in_progress`.
+
+```text
+See specs/card-model-v2.md for the full card model.
 ```
 
 ### Backing up & sharing across machines

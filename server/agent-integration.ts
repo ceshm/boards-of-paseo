@@ -9,8 +9,12 @@ import { z } from "zod";
 import {
   AGENT_CARDS_METADATA_KEY,
   AGENT_CARD_METADATA_KEY,
+  CARD_SHAPES,
   CARD_STATUSES,
   CardStatusSchema,
+  cardInProject,
+  cardKey,
+  deriveCardTurn,
   extractAgentCardLinks,
   findAllCardIdsInText,
   findCardPathsInText,
@@ -187,7 +191,20 @@ async function inspectTurnAndLink(
   }
 }
 
-function createBoardTools(store: BoardsStore): AgentToolDefinition[] {
+function describeCardMeta(card: Card, turn: ReturnType<typeof deriveCardTurn>): string {
+  const parts = [`${card.boardSlug} / ${card.status}`];
+  if (card.shape !== "space") parts.push(card.shape);
+  if (card.touches.length > 0) parts.push(`touches ${card.touches.join(", ")}`);
+  if (turn) parts.push(turn === "human" ? "user's turn" : "agent's turn");
+  return parts.join(" · ");
+}
+
+function createBoardTools(
+  store: BoardsStore,
+  getAgentTurnCardKeys: () => string[],
+): AgentToolDefinition[] {
+  const turnOf = (card: Card) => deriveCardTurn(card, new Set(getAgentTurnCardKeys()));
+
   const getCardTool = defineAgentTool({
     name: "boards_get_card",
     title: "Get board card",
@@ -208,7 +225,9 @@ function createBoardTools(store: BoardsStore): AgentToolDefinition[] {
       return {
         text: [
           `${card.id}: ${card.title}`,
-          `Board: ${card.boardSlug} | Status: ${card.status} | Archived: ${card.archived}`,
+          `Board: ${card.boardSlug} | Status: ${card.status} | Shape: ${card.shape} | Archived: ${card.archived}`,
+          `Touches: ${card.touches.length > 0 ? card.touches.join(", ") : "(home board only)"}`,
+          `Ask: ${card.ask ?? "(none)"}`,
           `Tags: ${card.tags.length > 0 ? card.tags.map((t) => `#${t}`).join(", ") : "(none)"}`,
           `File: ${card.filePath}`,
           "",
@@ -223,17 +242,31 @@ function createBoardTools(store: BoardsStore): AgentToolDefinition[] {
     name: "boards_list_cards",
     title: "List board cards",
     description:
-      "List task cards from Boards of Paseo. Optionally filter by board slug, status (backlog, todo, in_progress, review, done), or tag.",
+      "List cards from Boards of Paseo. Optionally filter by project (matches a card's home board or its `touches`), status (backlog, todo, in_progress, release, done), tag, or whose turn it is.",
     input: z.object({
-      boardSlug: z.string().optional().describe("Optional board slug, e.g. caim"),
+      boardSlug: z
+        .string()
+        .optional()
+        .describe("Optional project slug, e.g. caim. Matches cards whose home board is this project or that touch it."),
       status: CardStatusSchema.optional().describe("Optional canonical status filter"),
       tag: z.string().optional().describe("Optional tag filter without leading #"),
+      turn: z
+        .enum(["human", "agent"])
+        .optional()
+        .describe("Optional: only cards where it is the user's turn (human) or an agent's turn (agent)"),
       includeArchived: z.boolean().optional(),
     }),
-    async execute({ boardSlug, status, tag, includeArchived }) {
-      let cards = await store.listCards({ boardSlug, includeArchived: includeArchived ?? false });
+    async execute({ boardSlug, status, tag, turn, includeArchived }) {
+      let cards = await store.listCards({ includeArchived: includeArchived ?? false });
+      if (boardSlug) {
+        const slug = boardSlug.trim().toLowerCase();
+        cards = cards.filter((c) => cardInProject(c, slug));
+      }
       if (status) {
         cards = cards.filter((c) => c.status === status);
+      }
+      if (turn) {
+        cards = cards.filter((c) => turnOf(c) === turn);
       }
       if (tag) {
         const cleanTag = normalizeTag(tag);
@@ -244,7 +277,8 @@ function createBoardTools(store: BoardsStore): AgentToolDefinition[] {
       }
       const lines = cards.map((c) => {
         const tags = c.tags.length > 0 ? ` [${c.tags.map((t) => `#${t}`).join(" ")}]` : "";
-        return `- ${c.id} (${c.boardSlug} / ${c.status}): ${c.title}${tags}`;
+        const ask = c.ask ? `\n    ask: ${c.ask}` : "";
+        return `- ${c.id} (${describeCardMeta(c, turnOf(c))}): ${c.title}${tags}${ask}`;
       });
       return {
         text: lines.join("\n"),
@@ -257,16 +291,26 @@ function createBoardTools(store: BoardsStore): AgentToolDefinition[] {
     name: "boards_update_card",
     title: "Update board card",
     description:
-      "Update a Boards of Paseo card's status (backlog, todo, in_progress, review, done), title, tags, or body/notes.",
+      "Update a Boards of Paseo card's status (backlog, todo, in_progress, release, done), shape, touches, ask, title, tags, or body/notes.",
     input: z.object({
       id: z.string().min(1).describe("Card ID such as CAIM-32"),
       status: CardStatusSchema.optional(),
+      shape: z.enum(CARD_SHAPES).optional().describe("space (one outcome) or grab-bag (themed batch of loose tasks)"),
+      touches: z
+        .array(z.string())
+        .optional()
+        .describe("Replace the list of other project slugs this card changes (home board is implicit)"),
+      ask: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("One line saying exactly what you need from the user; null clears it"),
       title: z.string().min(1).optional(),
       tags: z.array(z.string()).optional(),
       body: z.string().optional().describe("Replace the full markdown body"),
       appendNote: z.string().optional().describe("Append a note to the end of the markdown body"),
     }),
-    async execute({ id, status, title, tags, body, appendNote }, context) {
+    async execute({ id, status, shape, touches, ask, title, tags, body, appendNote }, context) {
       const existing = await store.findCardById(id);
       if (!existing) {
         return { isError: true, text: `No card found with ID "${id}".` };
@@ -280,6 +324,9 @@ function createBoardTools(store: BoardsStore): AgentToolDefinition[] {
         boardSlug: existing.boardSlug,
         id: existing.id,
         status,
+        shape,
+        touches,
+        ask,
         title,
         tags,
         body: nextBody,
@@ -295,11 +342,15 @@ function createBoardTools(store: BoardsStore): AgentToolDefinition[] {
   const createCardTool = defineAgentTool({
     name: "boards_create_card",
     title: "Create board card",
-    description: "Create a new task card in a Boards of Paseo board.",
+    description:
+      "Create a card (an outcome-sized space or a grab-bag) in a Boards of Paseo board. Check first that no existing card already owns the outcome.",
     input: z.object({
-      boardSlug: z.string().min(1),
+      boardSlug: z.string().min(1).describe("Home project: where the outcome lives; sets the ID prefix"),
       title: z.string().min(1),
       status: CardStatusSchema.optional(),
+      shape: z.enum(CARD_SHAPES).optional(),
+      touches: z.array(z.string()).optional().describe("Other project slugs this card changes"),
+      ask: z.string().nullable().optional(),
       tags: z.array(z.string()).optional(),
       body: z.string().optional(),
     }),
@@ -318,6 +369,7 @@ function createBoardTools(store: BoardsStore): AgentToolDefinition[] {
 
 export interface BoardsAgentIntegrationHandle {
   notifyPaseo(paseo: PaseoApi): void;
+  getAgentTurnCardKeys(): string[];
   dispose(): void;
 }
 
@@ -326,9 +378,21 @@ export function registerBoardsAgentHook(
   store: BoardsStore,
   isEnabled: () => Promise<boolean>,
 ): BoardsAgentIntegrationHandle {
-  const tools = createBoardTools(store);
   const runningAgents = new Map<string, PluginHookAgent>();
   let latestPaseo: PaseoApi | null = null;
+
+  const getAgentTurnCardKeys = (): string[] => {
+    const keys = new Set<string>();
+    for (const agent of runningAgents.values()) {
+      const metadata = latestPaseo?.agents.ref(agent.id).current()?.metadata ?? agent.metadata;
+      for (const link of extractAgentCardLinks(metadata)) {
+        keys.add(cardKey({ boardSlug: link.boardSlug, id: link.cardId }));
+      }
+    }
+    return [...keys];
+  };
+
+  const tools = createBoardTools(store, getAgentTurnCardKeys);
   let initialScanDone = false;
   let fsScanTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
@@ -416,14 +480,20 @@ export function registerBoardsAgentHook(
       `Task cards are stored as Markdown files in ${store.getBoardsDir()}/<board>/cards/<ID>.md.`,
       currentBoardLine,
       `Available boards: ${boardList}.`,
-      `Canonical card statuses: ${CARD_STATUSES.join(", ")}.`,
-      "When the user references a task ID (e.g. 'work on CAIM-32'), call boards_get_card (or read the card .md file directly) before starting.",
-      "Move cards to in_progress when starting work and to review (with a concise progress note) when ready for human review, unless asked otherwise.",
+      `Statuses: ${CARD_STATUSES.join(", ")}.`,
+      "Cards are the user's interface with agents: each one is a self-contained space for one outcome (or a themed grab-bag of loose tasks), not a ticket. Projects are boards; together they form one board.",
+      "- When the user references a card ID (e.g. 'work on CAIM-32'), read it (boards_get_card) before starting.",
+      "- Move a card to in_progress when work starts. It stays there through every round of agent work and user feedback; never bounce it between columns per round.",
+      "- When you stop and hand back, update the card: a Log line, the checklists, and a one-line `ask` saying exactly what you need from the user (a check, a decision, an approval, credentials). Clear `ask` (null) once it is answered.",
+      "- Move to release only when the user explicitly accepts the work AND it is merged. Move to done only when every Rollout item is ticked (or there is none). If rollout needs code changes, move it back to in_progress. Never move to release or done on your own judgement.",
       "",
-      "### Guidelines for creating cards",
-      "- Size each card around one autonomous agent-to-human review cycle: bundle tightly related subtasks that an agent can finish end-to-end without human back-and-forth (e.g., model + endpoint + tests = one card, not separate micro-cards), while keeping scope small enough to land cleanly in a single focused session without sprawling.",
-      "- Split work into separate cards at natural human checkpoints: clean commit points, DB/schema migrations or high-risk changes, human validation or design-decision gates, and cross-repo boundaries (one card per repo, linked with a shared #tag).",
-      "- Write self-contained card bodies (goal, concrete scope/files if known, acceptance criteria, open questions) so a fresh session can pick up the card cold.",
+      "### Creating and shaping cards",
+      "- A card is an outcome the user can accept in one go. Small tasks are checklist lines inside a card, never their own card.",
+      "- Use shape: grab-bag for a themed batch of loose tasks without a single outcome; done when the list is empty or the user closes it.",
+      "- Split by outcome and by where the user steps in, never by repo. If things would be reviewed or deployed together, they are one card. A card may change several projects: list the others in `touches` and the repos/branches under \"Where the work lives\".",
+      "- Production steps (deploys, migrations, dashboard changes, backfills, monitoring) go in the card's Rollout section, never in a separate card.",
+      "- Before creating a card, check whether an existing card already owns that outcome; extend it instead.",
+      "- Write bodies a fresh session can pick up cold, with these sections: Goal, Done when, Where the work lives, Plan, Decisions, Waiting on you, Rollout, Log.",
     ];
 
     const existingPrompt = request.appendSystemPrompt ?? [];
@@ -446,21 +516,24 @@ export function registerBoardsAgentHook(
     notifyPaseo(context.paseo);
     if (!agent.background) {
       runningAgents.set(agent.id, agent);
+      store.notifyChange(`agent.turn.start:${agent.id}`);
     }
   });
 
   const unregisterTurnAfter = server.addHook("agent.turn.after", async ({ agent }, context) => {
     notifyPaseo(context.paseo);
-    runningAgents.delete(agent.id);
+    const wasRunning = runningAgents.delete(agent.id);
     await inspectTurnAndLink(context.paseo, agent, store);
+    if (wasRunning) store.notifyChange(`agent.turn.end:${agent.id}`);
   });
 
   const unregisterClose = server.addHook("agent.close.after", async ({ agent }) => {
-    runningAgents.delete(agent.id);
+    if (runningAgents.delete(agent.id)) store.notifyChange(`agent.close:${agent.id}`);
   });
 
   return {
     notifyPaseo,
+    getAgentTurnCardKeys,
     dispose() {
       disposed = true;
       if (fsScanTimer) {

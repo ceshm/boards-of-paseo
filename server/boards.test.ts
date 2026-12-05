@@ -8,6 +8,9 @@ import {
   AGENT_CARDS_METADATA_KEY,
   AGENT_CARD_METADATA_KEY,
   CARD_STATUSES,
+  cardInProject,
+  cardKey,
+  deriveCardTurn,
   extractAgentCardLink,
   extractAgentCardLinks,
   findAllCardIdsInText,
@@ -29,6 +32,9 @@ describe("markdown frontmatter round-trip", () => {
       id: "CAIM-32",
       title: "Fix billing: export CSV & totals",
       status: "in_progress",
+      shape: "grab-bag",
+      touches: ["ancana-api", "gutenberg"],
+      ask: "Check the totals: does the CSV match?",
       order: 2500,
       tags: ["#Billing-V2", "q4", "billing-v2"],
       archived: false,
@@ -49,6 +55,9 @@ describe("markdown frontmatter round-trip", () => {
     assert.equal(parsed.title, "Fix billing: export CSV & totals");
     assert.equal(parsed.status, "in_progress");
     assert.equal(parsed.order, 2500);
+    assert.equal(parsed.shape, "grab-bag");
+    assert.deepEqual(parsed.touches, ["ancana-api", "gutenberg"]);
+    assert.equal(parsed.ask, "Check the totals: does the CSV match?");
     assert.deepEqual(parsed.tags, ["billing-v2", "q4"]);
     assert.equal(parsed.archived, false);
     assert.equal(parsed.body, "## Scope\n- Export CSV\n- Verify totals");
@@ -76,7 +85,11 @@ describe("markdown frontmatter round-trip", () => {
       fallbackTimestamp: "2026-11-23T09:00:00.000Z",
     });
 
-    assert.equal(parsed.status, "review");
+    // Legacy review statuses fold back into the in-progress loop (card model v2).
+    assert.equal(parsed.status, "in_progress");
+    assert.equal(parsed.shape, "space");
+    assert.deepEqual(parsed.touches, []);
+    assert.equal(parsed.ask, null);
     assert.deepEqual(parsed.tags, ["billing", "urgent"]);
     assert.equal(parsed.body, "Retry exponential backoff.");
   });
@@ -202,6 +215,9 @@ describe("composer pill helpers", () => {
         boardSlug: "caim",
         title: "First",
         status: "in_progress" as const,
+        shape: "space" as const,
+        touches: [],
+        ask: null,
         order: 1000,
         tags: [],
         archived: false,
@@ -215,6 +231,9 @@ describe("composer pill helpers", () => {
         boardSlug: "caim",
         title: "Twelfth",
         status: "todo" as const,
+        shape: "space" as const,
+        touches: [],
+        ask: null,
         order: 2000,
         tags: [],
         archived: false,
@@ -236,6 +255,9 @@ describe("composer pill helpers", () => {
         boardSlug: "ancana-api",
         title: "Obrist spec",
         status: "in_progress" as const,
+        shape: "space" as const,
+        touches: [],
+        ask: null,
         order: 1000,
         tags: [],
         archived: false,
@@ -249,6 +271,9 @@ describe("composer pill helpers", () => {
         boardSlug: "caim",
         title: "UI",
         status: "todo" as const,
+        shape: "space" as const,
+        touches: [],
+        ask: null,
         order: 2000,
         tags: [],
         archived: false,
@@ -303,6 +328,9 @@ describe("composer pill helpers", () => {
         boardSlug: "caim",
         title: "Done task",
         status: "done" as const,
+        shape: "space" as const,
+        touches: [],
+        ask: null,
         order: 1000,
         tags: [],
         archived: false,
@@ -314,8 +342,11 @@ describe("composer pill helpers", () => {
       {
         id: "CAIM-2",
         boardSlug: "caim",
-        title: "Review task",
-        status: "review" as const,
+        title: "Release task",
+        status: "release" as const,
+        shape: "space" as const,
+        touches: [],
+        ask: null,
         order: 2000,
         tags: [],
         archived: false,
@@ -329,6 +360,9 @@ describe("composer pill helpers", () => {
         boardSlug: "caim",
         title: "Active task",
         status: "in_progress" as const,
+        shape: "space" as const,
+        touches: [],
+        ask: null,
         order: 3000,
         tags: [],
         archived: false,
@@ -352,7 +386,7 @@ describe("composer pill helpers", () => {
       'card() { cat > "$B/$1/cards/$2.md" <<EOF',
       'EOF',
       '}',
-      'card caim CAIM-2 "Review task" todo 2000',
+      'card caim CAIM-2 "Release task" todo 2000',
       'card caim CAIM-3 "Active task" in_progress 3000',
     ].join("\n");
     assert.deepEqual(
@@ -361,5 +395,120 @@ describe("composer pill helpers", () => {
       ),
       ["CAIM-2", "CAIM-3"],
     );
+  });
+});
+
+describe("card model v2", () => {
+  const parse = (lines: string[], boardSlug = "caim") =>
+    parseCardMarkdown({
+      raw: lines.join("\n"),
+      boardSlug,
+      fallbackId: "CAIM-9",
+      filePath: "/tmp/CAIM-9.md",
+      fallbackTimestamp: "2026-12-05T00:00:00.000Z",
+    });
+
+  it("has release instead of review as a canonical status", () => {
+    assert.deepEqual([...CARD_STATUSES], ["backlog", "todo", "in_progress", "release", "done"]);
+  });
+
+  it("maps release aliases and legacy review to the v2 statuses", () => {
+    const statusOf = (raw: string) => parse(["---", `status: ${raw}`, "---"]).status;
+    assert.equal(statusOf("release"), "release");
+    assert.equal(statusOf("ready-to-ship"), "release");
+    assert.equal(statusOf("review"), "in_progress");
+    assert.equal(statusOf("in_review"), "in_progress");
+  });
+
+  it("normalizes touches (drops the home board, dedupes) and nullable ask", () => {
+    const card = parse([
+      "---",
+      "touches: [Ancana-API, caim, ancana-api, gutenberg]",
+      "ask: null",
+      "shape: Grab bag",
+      "---",
+    ]);
+    assert.deepEqual(card.touches, ["ancana-api", "gutenberg"]);
+    assert.equal(card.ask, null);
+    assert.equal(card.shape, "grab-bag");
+    assert.equal(parse(["---", 'ask: ""', "---"]).ask, null);
+    assert.equal(parse(["---", "shape: whatever", "---"]).shape, "space");
+  });
+
+  it("omits empty touches and ask from serialized frontmatter", () => {
+    const serialized = serializeCardMarkdown({
+      id: "CAIM-9",
+      title: "Plain card",
+      status: "todo",
+      shape: "space",
+      touches: [],
+      ask: null,
+      order: 1000,
+      tags: [],
+      archived: false,
+      body: "",
+      createdAt: "2026-12-05T00:00:00.000Z",
+      updatedAt: "2026-12-05T00:00:00.000Z",
+    });
+    assert.match(serialized, /^shape: space$/m);
+    assert.doesNotMatch(serialized, /^touches:/m);
+    assert.doesNotMatch(serialized, /^ask:/m);
+  });
+
+  it("derives whose turn it is from status and running linked agents", () => {
+    const base = { boardSlug: "obrist", id: "OBRI-3" };
+    const running = new Set([cardKey({ boardSlug: "obrist", id: "obri-3" })]);
+    assert.equal(deriveCardTurn({ ...base, status: "in_progress" }, running), "agent");
+    assert.equal(deriveCardTurn({ ...base, status: "in_progress" }, new Set()), "human");
+    assert.equal(deriveCardTurn({ ...base, status: "release" }, running), "human");
+    assert.equal(deriveCardTurn({ ...base, status: "todo" }, new Set()), null);
+    assert.equal(deriveCardTurn({ ...base, status: "done" }, new Set()), null);
+  });
+
+  it("matches projects on home board or touches", () => {
+    const card = { boardSlug: "obrist", touches: ["ancana-api", "gutenberg"] };
+    assert.equal(cardInProject(card, "obrist"), true);
+    assert.equal(cardInProject(card, "gutenberg"), true);
+    assert.equal(cardInProject(card, "caim"), false);
+  });
+
+  it("creates and updates touches/ask/shape through the store", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "boards-v2-"));
+    const store = new BoardsStore();
+    try {
+      await store.setBoardsDir(dir);
+      await store.createBoard({ name: "obrist", prefix: "OBRI" });
+      const created = await store.createCard({
+        boardSlug: "obrist",
+        title: "Obrist M1",
+        status: "in_progress",
+        touches: ["ancana-api", "obrist", "gutenberg"],
+        ask: "Review the service-user role",
+      });
+      assert.deepEqual(created.touches, ["ancana-api", "gutenberg"]);
+      assert.equal(created.shape, "space");
+      assert.equal(created.ask, "Review the service-user role");
+
+      const unchanged = await store.updateCard({ boardSlug: "obrist", id: created.id, title: "Obrist M1 (shadow)" });
+      assert.equal(unchanged.ask, "Review the service-user role");
+
+      const cleared = await store.updateCard({
+        boardSlug: "obrist",
+        id: created.id,
+        ask: null,
+        shape: "grab-bag",
+        status: "release",
+      });
+      assert.equal(cleared.ask, null);
+      assert.equal(cleared.shape, "grab-bag");
+
+      const [reloaded] = await store.listCards({ boardSlug: "obrist" });
+      assert.equal(reloaded.ask, null);
+      assert.equal(reloaded.status, "release");
+      assert.deepEqual(reloaded.touches, ["ancana-api", "gutenberg"]);
+    } finally {
+      store.dispose?.();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

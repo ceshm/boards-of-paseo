@@ -1,4 +1,13 @@
-import { CARD_STATUSES, normalizeTags, type Card, type CardStatus } from "../shared/boards";
+import {
+  CARD_STATUSES,
+  DEFAULT_CARD_SHAPE,
+  normalizeAsk,
+  normalizeCardShape,
+  normalizeTags,
+  normalizeTouches,
+  type Card,
+  type CardStatus,
+} from "../shared/boards";
 
 const STATUS_SET = new Set<string>(CARD_STATUSES);
 
@@ -11,9 +20,16 @@ const STATUS_ALIASES: Record<string, CardStatus> = {
   in_progress: "in_progress",
   inprogress: "in_progress",
   doing: "in_progress",
-  review: "review",
-  "in-review": "review",
-  in_review: "review",
+  // Legacy: `review` was removed in card model v2. Work under review is still part of the
+  // in-progress loop, so legacy review cards land back in in_progress.
+  review: "in_progress",
+  "in-review": "in_progress",
+  in_review: "in_progress",
+  release: "release",
+  ready: "release",
+  "ready-to-ship": "release",
+  ready_to_ship: "release",
+  shipping: "release",
   done: "done",
   completed: "done",
 };
@@ -165,6 +181,11 @@ export function serializeCardMarkdown(card: Omit<Card, "boardSlug" | "filePath">
     `id: ${formatScalar(card.id)}`,
     `title: ${formatScalar(card.title)}`,
     `status: ${card.status}`,
+    `shape: ${card.shape ?? DEFAULT_CARD_SHAPE}`,
+    ...(card.touches && card.touches.length > 0
+      ? [`touches: [${card.touches.map(formatScalar).join(", ")}]`]
+      : []),
+    ...(card.ask ? [`ask: ${formatScalar(card.ask)}`] : []),
     `order: ${Number.isFinite(card.order) ? card.order : 1000}`,
     `tags: ${formattedTags}`,
     `archived: ${card.archived ? "true" : "false"}`,
@@ -206,6 +227,18 @@ export function parseCardMarkdown(input: {
       ? normalizeTags(rawTags.split(","))
       : [];
 
+  const shape = normalizeCardShape(str("shape"));
+  const rawTouches = fields.touches;
+  const touches = normalizeTouches(
+    Array.isArray(rawTouches)
+      ? rawTouches
+      : typeof rawTouches === "string"
+        ? rawTouches.split(",")
+        : [],
+    input.boardSlug,
+  );
+  const ask = normalizeAsk(str("ask"));
+
   const rawArchived = str("archived")?.toLowerCase();
   const archived = rawArchived === "true" || rawArchived === "1" || rawArchived === "yes";
 
@@ -217,6 +250,9 @@ export function parseCardMarkdown(input: {
     boardSlug: input.boardSlug,
     title,
     status,
+    shape,
+    touches,
+    ask,
     order,
     tags,
     archived,

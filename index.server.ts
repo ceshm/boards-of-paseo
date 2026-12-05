@@ -58,7 +58,8 @@ export default function contribute(server: PluginServerContext) {
     agentIntegration.notifyPaseo(context.paseo);
     const values = await readSettings();
     await store.setBoardsDir(values.boardsDir);
-    return store.getSnapshot(includeArchived ?? false);
+    const snapshot = await store.getSnapshot(includeArchived ?? false);
+    return { ...snapshot, agentTurnCardKeys: agentIntegration.getAgentTurnCardKeys() };
   });
 
   server.handle(resolveWorkspaceBoardRpc, async (input) => {

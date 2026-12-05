@@ -1,6 +1,6 @@
 Boards of Paseo adds local-first Kanban boards backed by plain Markdown files and optional Git backups.
 
-Each board uses five fixed stages: Backlog, Todo, In Progress, Review, and Done. Cards are stored as individual `.md` files with YAML frontmatter under `~/.paseo-boards/<project>/cards/<ID>.md` (configurable in plugin settings), and Paseo watches the directory for live updates.
+Each board uses five fixed stages: Backlog, Todo, In Progress (the whole agent ↔ human loop), Release (accepted and merged, only rollout left) and Done (live). Cards are outcome-sized spaces or grab-bags that can touch several projects, and each in-progress card shows whose turn it is plus an optional one-line ask. Cards are stored as individual `.md` files with YAML frontmatter under `~/.paseo-boards/<project>/cards/<ID>.md` (configurable in plugin settings), and Paseo watches the directory for live updates.
 
 ## Surfaces
 

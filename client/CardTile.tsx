@@ -1,11 +1,22 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
-import { CARD_STATUSES, type BoardConfig, type Card, type CardStatus } from "../shared/boards";
+import {
+  CARD_STATUSES,
+  type BoardConfig,
+  type Card,
+  type CardStatus,
+  type CardTurn,
+} from "../shared/boards";
+
+export const HUMAN_TURN_AMBER = "#F59E0B";
 
 interface CardTileProps {
   card: Card;
   board: BoardConfig | undefined;
+  /** Boards for the projects listed in `card.touches` (unknown slugs shown by name). */
+  touchedBoards: { slug: string; board: BoardConfig | undefined }[];
+  turn: CardTurn;
   showProjectBadge: boolean;
   canMoveUp: boolean;
   canMoveDown: boolean;
@@ -19,6 +30,8 @@ interface CardTileProps {
 export function CardTile({
   card,
   board,
+  touchedBoards,
+  turn,
   showProjectBadge,
   canMoveUp,
   canMoveDown,
@@ -89,9 +102,78 @@ export function CardTile({
               {board.name}
             </Text>
           ) : null}
+          {touchedBoards.map(({ slug, board: touched }) => (
+            <View
+              key={slug}
+              accessibilityLabel={`Also touches ${touched?.name ?? slug}`}
+              style={{ flexDirection: "row", alignItems: "center", gap: 3 }}
+            >
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>+</Text>
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: touched?.color ?? theme.colors.foregroundMuted,
+                }}
+              />
+              <Text
+                numberOfLines={1}
+                style={{ color: theme.colors.foregroundMuted, fontSize: 10, fontWeight: "500" }}
+              >
+                {touched?.prefix ?? slug}
+              </Text>
+            </View>
+          ))}
         </View>
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+          {turn ? (
+            <View
+              accessibilityLabel={turn === "human" ? "Your turn" : "Agent working"}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                borderRadius: 4,
+                paddingHorizontal: 5,
+                paddingVertical: 1,
+                backgroundColor: turn === "human" ? `${HUMAN_TURN_AMBER}26` : theme.colors.surface2,
+              }}
+            >
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: turn === "human" ? HUMAN_TURN_AMBER : theme.colors.foregroundMuted,
+                }}
+              />
+              <Text
+                style={{
+                  color: turn === "human" ? theme.colors.foreground : theme.colors.foregroundMuted,
+                  fontSize: 10,
+                  fontWeight: "700",
+                }}
+              >
+                {turn === "human" ? "Your turn" : "Agent"}
+              </Text>
+            </View>
+          ) : null}
+          {card.shape === "grab-bag" ? (
+            <View
+              style={{
+                backgroundColor: theme.colors.surface2,
+                borderRadius: 4,
+                paddingHorizontal: 5,
+                paddingVertical: 1,
+              }}
+            >
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10, fontWeight: "600" }}>
+                Grab-bag
+              </Text>
+            </View>
+          ) : null}
           {card.archived ? (
             <View
               style={{
@@ -122,6 +204,24 @@ export function CardTile({
       >
         {card.title}
       </Text>
+
+      {/* Ask: what this card needs from the user */}
+      {card.ask ? (
+        <View
+          style={{
+            borderLeftWidth: 2,
+            borderLeftColor: turn === "human" ? HUMAN_TURN_AMBER : theme.colors.border,
+            paddingLeft: 7,
+          }}
+        >
+          <Text
+            numberOfLines={3}
+            style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 16 }}
+          >
+            {card.ask}
+          </Text>
+        </View>
+      ) : null}
 
       {/* Tags */}
       {card.tags.length > 0 ? (

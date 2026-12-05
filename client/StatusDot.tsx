@@ -4,7 +4,7 @@ import { View } from "react-native";
 import type { CardStatus } from "../shared/boards";
 
 export const IN_PROGRESS_BLUE = "#3B82F6";
-export const REVIEW_GREEN = "#22C55E";
+export const RELEASE_GREEN = "#22C55E";
 
 export interface StatusVisual {
   hollow: boolean;
@@ -37,12 +37,12 @@ export function getStatusVisual(status: CardStatus, theme: PluginTheme): StatusV
         activeBorderColor: IN_PROGRESS_BLUE,
         activeBackgroundColor: `${IN_PROGRESS_BLUE}22`,
       };
-    case "review":
+    case "release":
       return {
         hollow: false,
-        dotColor: REVIEW_GREEN,
-        activeBorderColor: REVIEW_GREEN,
-        activeBackgroundColor: `${REVIEW_GREEN}22`,
+        dotColor: RELEASE_GREEN,
+        activeBorderColor: RELEASE_GREEN,
+        activeBackgroundColor: `${RELEASE_GREEN}22`,
       };
     case "done":
       return {
@@ -117,6 +117,6 @@ export const PILL_STATUS_ICONS: Record<CardStatus, (props: PluginButtonIconProps
   backlog: makePillStatusIcon("backlog"),
   todo: makePillStatusIcon("todo"),
   in_progress: makePillStatusIcon("in_progress"),
-  review: makePillStatusIcon("review"),
+  release: makePillStatusIcon("release"),
   done: makePillStatusIcon("done"),
 };

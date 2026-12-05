@@ -12,10 +12,12 @@ import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   CANONICAL_COLUMNS,
+  CARD_SHAPES,
   normalizeTag,
   normalizeTags,
   type BoardConfig,
   type Card,
+  type CardShape,
   type CardStatus,
 } from "../shared/boards";
 import { StatusDot, getStatusVisual } from "./StatusDot";
@@ -23,6 +25,8 @@ import { StatusDot, getStatusVisual } from "./StatusDot";
 interface CardModalProps {
   card: Card | null;
   board: BoardConfig | undefined;
+  /** All boards, for picking the other projects a card touches. */
+  boards: readonly BoardConfig[];
   allTags: readonly string[];
   theme: PluginTheme;
   compact: boolean;
@@ -33,6 +37,9 @@ interface CardModalProps {
     id: string;
     title: string;
     status: CardStatus;
+    shape: CardShape;
+    touches: string[];
+    ask: string | null;
     tags: string[];
     body: string;
   }) => Promise<void>;
@@ -44,6 +51,7 @@ interface CardModalProps {
 export function CardModal({
   card,
   board,
+  boards,
   allTags,
   theme,
   compact,
@@ -57,6 +65,9 @@ export function CardModal({
   const toast = useToast();
   const [title, setTitle] = useState("");
   const [status, setStatus] = useState<CardStatus>("todo");
+  const [shape, setShape] = useState<CardShape>("space");
+  const [touches, setTouches] = useState<string[]>([]);
+  const [ask, setAsk] = useState("");
   const [tags, setTags] = useState<string[]>([]);
   const [tagDraft, setTagDraft] = useState("");
   const [body, setBody] = useState("");
@@ -75,6 +86,9 @@ export function CardModal({
     lastLoadedKeyRef.current = cardKey;
     setTitle(card.title);
     setStatus(card.status);
+    setShape(card.shape);
+    setTouches(card.touches);
+    setAsk(card.ask ?? "");
     setTags(card.tags);
     setTagDraft("");
     setBody(card.body);
@@ -117,6 +131,9 @@ export function CardModal({
       id: card.id,
       title: trimmed,
       status,
+      shape,
+      touches,
+      ask: ask.trim() ? ask.trim() : null,
       tags: finalTags,
       body,
     });
@@ -276,6 +293,115 @@ export function CardModal({
           })}
         </View>
       </View>
+
+      {/* Ask: what this card needs from the user right now */}
+      <View style={{ gap: 5 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+          Ask (what this card needs from you)
+        </Text>
+        <TextInput
+          value={ask}
+          onChangeText={setAsk}
+          placeholder="Nothing pending"
+          placeholderTextColor={theme.colors.foregroundMuted}
+          style={{
+            color: theme.colors.foreground,
+            backgroundColor: theme.colors.surface1,
+            borderColor: theme.colors.border,
+            borderWidth: 1,
+            borderRadius: 8,
+            paddingHorizontal: 10,
+            paddingVertical: 7,
+            fontSize: 13,
+          }}
+        />
+      </View>
+
+      {/* Shape */}
+      <View style={{ gap: 6 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+          Shape
+        </Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {CARD_SHAPES.map((option) => {
+            const selected = shape === option;
+            return (
+              <Pressable
+                key={option}
+                onPress={() => setShape(option)}
+                accessibilityRole="button"
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 7,
+                  borderWidth: 1,
+                  borderColor: selected ? theme.colors.accent : theme.colors.border,
+                  backgroundColor: selected ? `${theme.colors.accent}20` : theme.colors.surface1,
+                }}
+              >
+                <Text
+                  style={{
+                    color: selected ? theme.colors.foreground : theme.colors.foregroundMuted,
+                    fontSize: 12,
+                    fontWeight: selected ? "700" : "500",
+                  }}
+                >
+                  {option === "space" ? "Space (one outcome)" : "Grab-bag (loose tasks)"}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* Touches: other projects this card changes */}
+      {boards.length > 1 ? (
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+            Also touches
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {boards
+              .filter((b) => b.slug !== card.boardSlug)
+              .map((b) => {
+                const selected = touches.includes(b.slug);
+                return (
+                  <Pressable
+                    key={b.slug}
+                    onPress={() =>
+                      setTouches((prev) =>
+                        prev.includes(b.slug) ? prev.filter((s) => s !== b.slug) : [...prev, b.slug],
+                      )
+                    }
+                    accessibilityRole="button"
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      paddingHorizontal: 9,
+                      paddingVertical: 5,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor: selected ? b.color : theme.colors.border,
+                      backgroundColor: selected ? `${b.color}24` : theme.colors.surface1,
+                    }}
+                  >
+                    <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: b.color }} />
+                    <Text
+                      style={{
+                        color: selected ? theme.colors.foreground : theme.colors.foregroundMuted,
+                        fontSize: 12,
+                        fontWeight: selected ? "700" : "500",
+                      }}
+                    >
+                      {b.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+          </View>
+        </View>
+      ) : null}
 
       {/* Tags */}
       <View style={{ gap: 6 }}>

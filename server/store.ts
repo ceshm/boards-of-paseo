@@ -4,11 +4,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   BOARD_PALETTE,
+  DEFAULT_CARD_SHAPE,
+  normalizeAsk,
   normalizeTags,
+  normalizeTouches,
   slugifyBoardName,
   suggestPrefix,
   type BoardConfig,
   type Card,
+  type CardShape,
   type CardStatus,
   type GitBackupStatus,
 } from "../shared/boards";
@@ -84,6 +88,11 @@ export class BoardsStore {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  /** Lets other server modules (e.g. agent turn tracking) push a refresh to subscribers. */
+  notifyChange(reason: string): void {
+    this.emitChange(reason);
   }
 
   private emitChange(reason: string): void {
@@ -409,6 +418,9 @@ export class BoardsStore {
     boardSlug: string;
     title: string;
     status?: CardStatus;
+    shape?: CardShape;
+    touches?: string[];
+    ask?: string | null;
     tags?: string[];
     body?: string;
     position?: "top" | "bottom";
@@ -445,6 +457,9 @@ export class BoardsStore {
       boardSlug: board.slug,
       title: input.title.trim(),
       status,
+      shape: input.shape ?? DEFAULT_CARD_SHAPE,
+      touches: normalizeTouches(input.touches ?? [], board.slug),
+      ask: normalizeAsk(input.ask),
       order,
       tags: normalizeTags(input.tags ?? []),
       archived: false,
@@ -470,6 +485,10 @@ export class BoardsStore {
     id: string;
     title?: string;
     status?: CardStatus;
+    shape?: CardShape;
+    touches?: string[];
+    /** `null` clears the ask; `undefined` leaves it unchanged. */
+    ask?: string | null;
     order?: number;
     tags?: string[];
     archived?: boolean;
@@ -496,6 +515,12 @@ export class BoardsStore {
       ...existing,
       title: input.title !== undefined ? input.title.trim() || existing.title : existing.title,
       status: input.status ?? existing.status,
+      shape: input.shape ?? existing.shape,
+      touches:
+        input.touches !== undefined
+          ? normalizeTouches(input.touches, existing.boardSlug)
+          : existing.touches,
+      ask: input.ask !== undefined ? normalizeAsk(input.ask) : existing.ask,
       order: nextOrder,
       tags: input.tags !== undefined ? normalizeTags(input.tags) : existing.tags,
       archived: input.archived ?? existing.archived,

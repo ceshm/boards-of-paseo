@@ -7,6 +7,8 @@ import {
   AGENT_CARDS_METADATA_KEY,
   AGENT_CARD_METADATA_KEY,
   CANONICAL_COLUMNS,
+  cardInProject,
+  deriveCardTurn,
   extractAgentCardLinks,
   mergeAgentCardLinks,
   type BoardConfig,
@@ -15,7 +17,7 @@ import {
 } from "../shared/boards";
 import { BoardConfigModal } from "./BoardConfigModal";
 import { CardModal } from "./CardModal";
-import { CardTile } from "./CardTile";
+import { CardTile, HUMAN_TURN_AMBER } from "./CardTile";
 import { StatusDot, getStatusVisual } from "./StatusDot";
 import { useBoardsActions, useBoardsSnapshot } from "./useBoardsData";
 
@@ -32,6 +34,7 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
   const [includeArchived, setIncludeArchived] = useState(false);
   const [selectedProjects, setSelectedProjects] = useState<string[]>([]);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [waitingOnMeOnly, setWaitingOnMeOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [activeMobileColumn, setActiveMobileColumn] = useState<CardStatus>("todo");
@@ -52,6 +55,10 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
   const boards = snapshot.data?.boards ?? [];
   const allCards = snapshot.data?.cards ?? [];
   const gitStatus = snapshot.data?.gitStatus;
+  const agentTurnCardKeys = useMemo(
+    () => new Set(snapshot.data?.agentTurnCardKeys ?? []),
+    [snapshot.data?.agentTurnCardKeys],
+  );
 
   const boardMap = useMemo(() => new Map(boards.map((b) => [b.slug, b])), [boards]);
   const scopedBoard = scopedBoardSlug ? boardMap.get(scopedBoardSlug) ?? null : null;
@@ -62,7 +69,7 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
   const allTags = useMemo(() => {
     const tagSet = new Set<string>();
     for (const card of allCards) {
-      if (scopedBoardSlug && card.boardSlug !== scopedBoardSlug) continue;
+      if (scopedBoardSlug && !cardInProject(card, scopedBoardSlug)) continue;
       for (const tag of card.tags) {
         tagSet.add(tag);
       }
@@ -74,11 +81,16 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
   const filteredCards = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return allCards.filter((card) => {
-      if (scopedBoardSlug && card.boardSlug !== scopedBoardSlug) return false;
-      if (isGlobal && selectedProjects.length > 0 && !selectedProjects.includes(card.boardSlug)) {
+      if (scopedBoardSlug && !cardInProject(card, scopedBoardSlug)) return false;
+      if (
+        isGlobal &&
+        selectedProjects.length > 0 &&
+        !selectedProjects.some((slug) => cardInProject(card, slug))
+      ) {
         return false;
       }
       if (selectedTag && !card.tags.includes(selectedTag)) return false;
+      if (waitingOnMeOnly && deriveCardTurn(card, agentTurnCardKeys) !== "human") return false;
       if (q) {
         const boardName = boardMap.get(card.boardSlug)?.name.toLowerCase() ?? "";
         const matches =
@@ -91,14 +103,35 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
       }
       return true;
     });
-  }, [allCards, scopedBoardSlug, isGlobal, selectedProjects, selectedTag, searchQuery, boardMap]);
+  }, [
+    allCards,
+    scopedBoardSlug,
+    isGlobal,
+    selectedProjects,
+    selectedTag,
+    waitingOnMeOnly,
+    agentTurnCardKeys,
+    searchQuery,
+    boardMap,
+  ]);
+
+  const waitingOnMeCount = useMemo(
+    () =>
+      allCards.filter(
+        (card) =>
+          !card.archived &&
+          (!scopedBoardSlug || cardInProject(card, scopedBoardSlug)) &&
+          deriveCardTurn(card, agentTurnCardKeys) === "human",
+      ).length,
+    [allCards, scopedBoardSlug, agentTurnCardKeys],
+  );
 
   const cardsByStatus = useMemo(() => {
     const map: Record<CardStatus, Card[]> = {
       backlog: [],
       todo: [],
       in_progress: [],
-      review: [],
+      release: [],
       done: [],
     };
     for (const card of filteredCards) {
@@ -503,6 +536,8 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
                 key={`${card.boardSlug}:${card.id}`}
                 card={card}
                 board={boardMap.get(card.boardSlug)}
+                touchedBoards={card.touches.map((slug) => ({ slug, board: boardMap.get(slug) }))}
+                turn={deriveCardTurn(card, agentTurnCardKeys)}
                 showProjectBadge={isGlobal}
                 canMoveUp={index > 0}
                 canMoveDown={index < cards.length - 1}
@@ -1076,10 +1111,39 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
           </ScrollView>
         ) : null}
 
-        {/* Row 3: Tag filter pills (cross-project initiatives / sprints) */}
-        {allTags.length > 0 ? (
+        {/* Row 3: "Waiting on me" + tag filter pills (cross-project initiatives / sprints) */}
+        {allTags.length > 0 || waitingOnMeCount > 0 || waitingOnMeOnly ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Pressable
+                onPress={() => setWaitingOnMeOnly((prev) => !prev)}
+                accessibilityRole="button"
+                accessibilityLabel="Show only cards waiting on me"
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  paddingHorizontal: compact ? 7 : 8,
+                  paddingVertical: compact ? 2 : 3,
+                  borderRadius: 6,
+                  borderWidth: 1,
+                  borderColor: waitingOnMeOnly ? HUMAN_TURN_AMBER : theme.colors.border,
+                  backgroundColor: waitingOnMeOnly ? `${HUMAN_TURN_AMBER}26` : theme.colors.surface1,
+                }}
+              >
+                <View
+                  style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: HUMAN_TURN_AMBER }}
+                />
+                <Text
+                  style={{
+                    color: waitingOnMeOnly ? theme.colors.foreground : theme.colors.foregroundMuted,
+                    fontSize: 11,
+                    fontWeight: waitingOnMeOnly ? "700" : "500",
+                  }}
+                >
+                  {`Waiting on me (${waitingOnMeCount})`}
+                </Text>
+              </Pressable>
               {!compact ? (
                 <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
                   Tags:
@@ -1237,6 +1301,7 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
       <CardModal
         card={editingCard}
         board={editingCard ? boardMap.get(editingCard.boardSlug) : undefined}
+        boards={boards}
         allTags={allTags}
         theme={theme}
         compact={compact}
