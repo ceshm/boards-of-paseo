@@ -1,6 +1,6 @@
 # Card migration draft (card model v2)
 
-Status: **draft, not applied** · 2026-12-05
+Status: **applied** · 2026-12-05 (merged-away cards set to `status: done`, `archived: true`)
 
 Proposed new card files for the "Migration of existing cards" table in `../card-model-v2.md`. Each file here is the exact on-disk content proposed for `~/.paseo-boards/<board>/cards/<ID>.md`. Nothing under `~/.paseo-boards` has been changed. Every row needs Cesar's OK before it is applied.
 

@@ -1,6 +1,6 @@
 # Boards of Paseo: card model v2
 
-Status: **draft for review** · 2026-12-05
+Status: **implemented** · 2026-12-05
 
 ## Why
 
