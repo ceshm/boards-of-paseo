@@ -302,17 +302,22 @@ export function CardModal({
         <TextInput
           value={ask}
           onChangeText={setAsk}
+          // Wraps instead of scrolling sideways; line breaks are collapsed to spaces on save.
+          multiline
+          textAlignVertical="top"
           placeholder="Nothing pending"
           placeholderTextColor={theme.colors.foregroundMuted}
           style={{
+            minHeight: 60,
             color: theme.colors.foreground,
             backgroundColor: theme.colors.surface1,
             borderColor: theme.colors.border,
             borderWidth: 1,
             borderRadius: 8,
             paddingHorizontal: 10,
-            paddingVertical: 7,
+            paddingVertical: 8,
             fontSize: 13,
+            lineHeight: 19,
           }}
         />
       </View>
