@@ -20,6 +20,7 @@ import {
   type CardShape,
   type CardStatus,
 } from "../shared/boards";
+import { HUMAN_TURN_AMBER } from "./CardTile";
 import { StatusDot, getStatusVisual } from "./StatusDot";
 
 interface CardModalProps {
@@ -70,6 +71,9 @@ export function CardModal({
   const [ask, setAsk] = useState("");
   const [tags, setTags] = useState<string[]>([]);
   const [tagDraft, setTagDraft] = useState("");
+  const [tagInputFocused, setTagInputFocused] = useState(false);
+  const [touchesOpen, setTouchesOpen] = useState(false);
+  const tagBlurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [body, setBody] = useState("");
   const [previewMode, setPreviewMode] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -91,6 +95,8 @@ export function CardModal({
     setAsk(card.ask ?? "");
     setTags(card.tags);
     setTagDraft("");
+    setTagInputFocused(false);
+    setTouchesOpen(false);
     setBody(card.body);
     setPreviewMode(card.body.trim().length > 0);
     setConfirmDelete(false);
@@ -110,7 +116,17 @@ export function CardModal({
   }
 
   const badgeColor = board?.color ?? theme.colors.accent;
-  const suggestedTags = allTags.filter((t) => !tags.includes(t)).slice(0, 10);
+  const tagQuery = normalizeTag(tagDraft);
+  const suggestedTags = allTags
+    .filter((t) => !tags.includes(t) && (!tagQuery || t.includes(tagQuery)))
+    .slice(0, 10);
+  const showTagSuggestions = (tagInputFocused || tagDraft.trim().length > 0) && suggestedTags.length > 0;
+  const otherBoards = boards.filter((b) => b.slug !== card.boardSlug);
+  const visibleTouchBoards = touchesOpen
+    ? otherBoards
+    : otherBoards.filter((b) => touches.includes(b.slug));
+
+  const labelStyle = { color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" } as const;
 
   const addDraftTag = () => {
     const clean = normalizeTag(tagDraft);
@@ -154,6 +170,11 @@ export function CardModal({
       >
         <Text style={{ color: badgeColor, fontSize: 12, fontWeight: "700" }}>{card.id}</Text>
       </View>
+      {board ? (
+        <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>
+          {board.name}
+        </Text>
+      ) : null}
 
       <Pressable
         onPress={() => onSendToAgent(card)}
@@ -252,6 +273,38 @@ export function CardModal({
         />
       </View>
 
+      {/* Ask: set by agents, read-only here; clearing it is the only action */}
+      {ask ? (
+        <View style={{ gap: 6 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+            <Text style={labelStyle}>Ask</Text>
+            <Pressable
+              onPress={() => setAsk("")}
+              accessibilityRole="button"
+              accessibilityLabel="Clear ask"
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                paddingHorizontal: 7,
+                paddingVertical: 3,
+                borderRadius: 5,
+              }}
+            >
+              <Icon name="X" size={11} color={theme.colors.foregroundMuted} />
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+                Clear
+              </Text>
+            </Pressable>
+          </View>
+          <View style={{ borderLeftWidth: 2, borderLeftColor: HUMAN_TURN_AMBER, paddingLeft: 12 }}>
+            <Text selectable style={{ color: theme.colors.foreground, fontSize: 15, lineHeight: 23 }}>
+              {ask}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
       {/* Canonical Status */}
       <View style={{ gap: 6 }}>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
@@ -294,34 +347,6 @@ export function CardModal({
         </View>
       </View>
 
-      {/* Ask: what this card needs from the user right now */}
-      <View style={{ gap: 5 }}>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
-          Ask (what this card needs from you)
-        </Text>
-        <TextInput
-          value={ask}
-          onChangeText={setAsk}
-          // Wraps instead of scrolling sideways; line breaks are collapsed to spaces on save.
-          multiline
-          textAlignVertical="top"
-          placeholder="Nothing pending"
-          placeholderTextColor={theme.colors.foregroundMuted}
-          style={{
-            minHeight: 60,
-            color: theme.colors.foreground,
-            backgroundColor: theme.colors.surface1,
-            borderColor: theme.colors.border,
-            borderWidth: 1,
-            borderRadius: 8,
-            paddingHorizontal: 10,
-            paddingVertical: 8,
-            fontSize: 13,
-            lineHeight: 19,
-          }}
-        />
-      </View>
-
       {/* Shape */}
       <View style={{ gap: 6 }}>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
@@ -359,51 +384,73 @@ export function CardModal({
         </View>
       </View>
 
-      {/* Touches: other projects this card changes */}
-      {boards.length > 1 ? (
+      {/* Touches: other projects this card changes. Collapsed to the selected ones. */}
+      {otherBoards.length > 0 ? (
         <View style={{ gap: 6 }}>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
-            Also touches
-          </Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {boards
-              .filter((b) => b.slug !== card.boardSlug)
-              .map((b) => {
-                const selected = touches.includes(b.slug);
-                return (
-                  <Pressable
-                    key={b.slug}
-                    onPress={() =>
-                      setTouches((prev) =>
-                        prev.includes(b.slug) ? prev.filter((s) => s !== b.slug) : [...prev, b.slug],
-                      )
-                    }
-                    accessibilityRole="button"
+          <Text style={labelStyle}>Also touches</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+            {visibleTouchBoards.map((b) => {
+              const selected = touches.includes(b.slug);
+              return (
+                <Pressable
+                  key={b.slug}
+                  disabled={!touchesOpen}
+                  onPress={() =>
+                    setTouches((prev) =>
+                      prev.includes(b.slug) ? prev.filter((s) => s !== b.slug) : [...prev, b.slug],
+                    )
+                  }
+                  accessibilityRole="button"
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 5,
+                    paddingHorizontal: 9,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    borderWidth: 1,
+                    borderColor: selected ? b.color : theme.colors.border,
+                    backgroundColor: selected ? `${b.color}24` : theme.colors.surface1,
+                  }}
+                >
+                  <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: b.color }} />
+                  <Text
                     style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 5,
-                      paddingHorizontal: 9,
-                      paddingVertical: 5,
-                      borderRadius: 6,
-                      borderWidth: 1,
-                      borderColor: selected ? b.color : theme.colors.border,
-                      backgroundColor: selected ? `${b.color}24` : theme.colors.surface1,
+                      color: selected ? theme.colors.foreground : theme.colors.foregroundMuted,
+                      fontSize: 12,
+                      fontWeight: selected ? "700" : "500",
                     }}
                   >
-                    <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: b.color }} />
-                    <Text
-                      style={{
-                        color: selected ? theme.colors.foreground : theme.colors.foregroundMuted,
-                        fontSize: 12,
-                        fontWeight: selected ? "700" : "500",
-                      }}
-                    >
-                      {b.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+                    {b.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+            {!touchesOpen && visibleTouchBoards.length === 0 ? (
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Only this project</Text>
+            ) : null}
+            <Pressable
+              onPress={() => setTouchesOpen((prev) => !prev)}
+              accessibilityRole="button"
+              accessibilityLabel={touchesOpen ? "Done choosing projects" : "Change projects"}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                paddingHorizontal: 8,
+                paddingVertical: 5,
+                borderRadius: 6,
+              }}
+            >
+              <Icon
+                name={touchesOpen ? "Check" : "Pencil"}
+                size={11}
+                color={theme.colors.foregroundMuted}
+              />
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+                {touchesOpen ? "Done" : "Change"}
+              </Text>
+            </Pressable>
           </View>
         </View>
       ) : null}
@@ -411,7 +458,7 @@ export function CardModal({
       {/* Tags */}
       <View style={{ gap: 6 }}>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
-          Tags (initiatives / sprints)
+          Tags
         </Text>
         {tags.length > 0 ? (
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
@@ -443,7 +490,15 @@ export function CardModal({
             value={tagDraft}
             onChangeText={setTagDraft}
             onSubmitEditing={addDraftTag}
-            placeholder="Add tag (e.g. billing-v2)"
+            onFocus={() => {
+              if (tagBlurTimerRef.current) clearTimeout(tagBlurTimerRef.current);
+              setTagInputFocused(true);
+            }}
+            onBlur={() => {
+              // Delay so a tap on a suggestion lands before the list hides.
+              tagBlurTimerRef.current = setTimeout(() => setTagInputFocused(false), 200);
+            }}
+            placeholder="Add tag…"
             placeholderTextColor={theme.colors.foregroundMuted}
             style={{
               flex: 1,
@@ -457,6 +512,7 @@ export function CardModal({
               fontSize: 13,
             }}
           />
+          {tagDraft.trim() ? (
           <Pressable
             onPress={addDraftTag}
             accessibilityRole="button"
@@ -473,9 +529,10 @@ export function CardModal({
               Add
             </Text>
           </Pressable>
+          ) : null}
         </View>
 
-        {suggestedTags.length > 0 ? (
+        {showTagSuggestions ? (
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
             {suggestedTags.map((tag) => (
               <Pressable
@@ -503,7 +560,7 @@ export function CardModal({
       <View style={{ gap: 6 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
-            Notes (Markdown)
+            Notes
           </Text>
           <Pressable
             onPress={() => setPreviewMode((prev) => !prev)}
@@ -529,28 +586,10 @@ export function CardModal({
         </View>
 
         {previewMode ? (
-          compact ? (
-            <View
-              style={{
-                paddingTop: 4,
-              }}
-            >
-              <Markdown>{body.trim() || "*No notes yet.*"}</Markdown>
-            </View>
-          ) : (
-            <View
-              style={{
-                minHeight: 160,
-                padding: 18,
-                borderRadius: 8,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface1,
-              }}
-            >
-              <Markdown>{body.trim() || "*No notes yet.*"}</Markdown>
-            </View>
-          )
+          // Reading mode sits flush with the dialog padding; only editing gets a box.
+          <View style={{ paddingTop: 4 }}>
+            <Markdown>{body.trim() || "*No notes yet.*"}</Markdown>
+          </View>
         ) : (
           <TextInput
             value={body}
@@ -694,7 +733,7 @@ export function CardModal({
   if (compact) {
     return (
       <Modal
-        title={`${card.id}${board ? ` · ${board.name}` : ""}`}
+        title={card.title}
         open={Boolean(card)}
         onOpenChange={(open) => {
           if (!open) onClose();
@@ -780,10 +819,6 @@ export function CardModal({
           }}
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", flex: 1 }}>
-            <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>
-              {card.id}
-              {board ? ` · ${board.name}` : ""}
-            </Text>
             {quickActions}
           </View>
 

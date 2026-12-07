@@ -11,6 +11,57 @@ import {
 
 export const HUMAN_TURN_AMBER = "#F59E0B";
 
+/** Max project dots shown for `touches` before collapsing the rest into "+N". */
+const MAX_TOUCH_DOTS = 4;
+
+function parseColor(color: string): [number, number, number] | null {
+  const hex = color.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})([0-9a-f]{2})?$/i);
+  if (hex) {
+    const h = hex[1].length === 3 ? [...hex[1]].map((c) => c + c).join("") : hex[1];
+    return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)) as [number, number, number];
+  }
+  const rgb = color.match(/rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i);
+  return rgb ? [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])] : null;
+}
+
+function withAlpha(color: string, alpha: number, fallback: string): string {
+  const rgb = parseColor(color);
+  return rgb ? `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})` : fallback;
+}
+
+/** Blend `a` toward `b` by `t` (0..1). Returns `a` unchanged if either color can't be parsed. */
+function mix(a: string, b: string, t: number): string {
+  const ca = parseColor(a);
+  const cb = parseColor(b);
+  if (!ca || !cb) return a;
+  const [r, g, bl] = ca.map((v, i) => Math.round(v + (cb[i] - v) * t));
+  return `rgb(${r}, ${g}, ${bl})`;
+}
+
+/**
+ * Board surfaces. Dark themes: columns sit darker than the board background (recessed) and
+ * cards a touch lighter than the board, so cards stand out without drifting toward the tag
+ * chips. Light themes keep white cards on the grey column.
+ */
+export function boardSurfaces(theme: PluginTheme) {
+  const rgb = parseColor(theme.colors.surface0);
+  const dark = rgb ? (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255 < 0.5 : false;
+  if (!dark) {
+    return {
+      column: theme.colors.surface1,
+      card: theme.colors.surface0,
+      cardBorder: theme.colors.border,
+      chip: theme.colors.surface2,
+    };
+  }
+  return {
+    column: mix(theme.colors.surface0, "#000000", 0.2),
+    card: mix(theme.colors.surface0, theme.colors.surface1, 0.5),
+    cardBorder: withAlpha(theme.colors.foreground, 0.12, theme.colors.border),
+    chip: withAlpha(theme.colors.foreground, 0.08, theme.colors.surface1),
+  };
+}
+
 interface CardTileProps {
   card: Card;
   board: BoardConfig | undefined;
@@ -20,11 +71,14 @@ interface CardTileProps {
   showProjectBadge: boolean;
   canMoveUp: boolean;
   canMoveDown: boolean;
+  /** Show the ‹ › ↑ ↓ buttons. Off where cards can be dragged instead. */
+  showMoveControls: boolean;
+  /** Dimmed while this card is being dragged. */
+  dragging?: boolean;
   theme: PluginTheme;
   onPress: () => void;
   onMoveStatus: (nextStatus: CardStatus) => void;
   onMoveOrder: (direction: "up" | "down") => void;
-  onSendToAgent: () => void;
 }
 
 export function CardTile({
@@ -35,17 +89,27 @@ export function CardTile({
   showProjectBadge,
   canMoveUp,
   canMoveDown,
+  showMoveControls,
+  dragging = false,
   theme,
   onPress,
   onMoveStatus,
   onMoveOrder,
-  onSendToAgent,
 }: CardTileProps) {
   const statusIdx = CARD_STATUSES.indexOf(card.status);
   const prevStatus = statusIdx > 0 ? CARD_STATUSES[statusIdx - 1] : null;
   const nextStatus = statusIdx < CARD_STATUSES.length - 1 ? CARD_STATUSES[statusIdx + 1] : null;
   const badgeColor = board?.color ?? theme.colors.accent;
   const hasBody = card.body.trim().length > 0;
+  const surface = boardSurfaces(theme);
+  const touchDots = touchedBoards.slice(0, MAX_TOUCH_DOTS);
+  const hiddenTouches = touchedBoards.length - touchDots.length;
+  const chipStyle = {
+    backgroundColor: surface.chip,
+    borderRadius: 5,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  } as const;
 
   return (
     <Pressable
@@ -53,15 +117,13 @@ export function CardTile({
       accessibilityRole="button"
       accessibilityLabel={`${card.id}: ${card.title}`}
       style={({ pressed }) => ({
-        backgroundColor: theme.colors.surface0,
-        borderColor: theme.colors.border,
+        backgroundColor: surface.card,
+        borderColor: surface.cardBorder,
         borderWidth: 1,
-        borderLeftWidth: 3,
-        borderLeftColor: badgeColor,
         borderRadius: 10,
         padding: 10,
         gap: 7,
-        opacity: card.archived ? 0.62 : pressed ? 0.88 : 1,
+        opacity: dragging ? 0.35 : card.archived ? 0.62 : pressed ? 0.88 : 1,
       })}
     >
       {/* Top row: project/ID badge + subtle indicators */}
@@ -102,82 +164,45 @@ export function CardTile({
               {board.name}
             </Text>
           ) : null}
-          {touchedBoards.map(({ slug, board: touched }) => (
+          {touchedBoards.length > 0 ? (
             <View
-              key={slug}
-              accessibilityLabel={`Also touches ${touched?.name ?? slug}`}
-              style={{ flexDirection: "row", alignItems: "center", gap: 3 }}
+              accessibilityLabel={`Also touches ${touchedBoards
+                .map(({ slug, board: touched }) => touched?.name ?? slug)
+                .join(", ")}`}
+              style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0 }}
             >
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>+</Text>
-              <View
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: 3,
-                  backgroundColor: touched?.color ?? theme.colors.foregroundMuted,
-                }}
-              />
-              <Text
-                numberOfLines={1}
-                style={{ color: theme.colors.foregroundMuted, fontSize: 10, fontWeight: "500" }}
-              >
-                {touched?.prefix ?? slug}
-              </Text>
+              {touchDots.map(({ slug, board: touched }) => (
+                <View
+                  key={slug}
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: 4,
+                    backgroundColor: touched?.color ?? theme.colors.foregroundMuted,
+                  }}
+                />
+              ))}
+              {hiddenTouches > 0 ? (
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10, fontWeight: "600" }}>
+                  +{hiddenTouches}
+                </Text>
+              ) : null}
             </View>
-          ))}
+          ) : null}
         </View>
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-          {turn ? (
+          {turn === "agent" ? (
             <View
-              accessibilityLabel={turn === "human" ? "Your turn" : "Agent working"}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 4,
-                borderRadius: 4,
-                paddingHorizontal: 5,
-                paddingVertical: 1,
-                backgroundColor: turn === "human" ? `${HUMAN_TURN_AMBER}26` : theme.colors.surface2,
-              }}
-            >
-              <View
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: 3,
-                  backgroundColor: turn === "human" ? HUMAN_TURN_AMBER : theme.colors.foregroundMuted,
-                }}
-              />
-              <Text
-                style={{
-                  color: turn === "human" ? theme.colors.foreground : theme.colors.foregroundMuted,
-                  fontSize: 10,
-                  fontWeight: "700",
-                }}
-              >
-                {turn === "human" ? "Your turn" : "Agent"}
-              </Text>
-            </View>
-          ) : null}
-          {card.shape === "grab-bag" ? (
-            <View
-              style={{
-                backgroundColor: theme.colors.surface2,
-                borderRadius: 4,
-                paddingHorizontal: 5,
-                paddingVertical: 1,
-              }}
-            >
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10, fontWeight: "600" }}>
-                Grab-bag
-              </Text>
-            </View>
+              accessibilityLabel="Agent working"
+              style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: theme.colors.accent }}
+            />
           ) : null}
           {card.archived ? (
             <View
               style={{
-                backgroundColor: theme.colors.surface2,
+                backgroundColor: surface.chip,
                 borderRadius: 4,
                 paddingHorizontal: 5,
                 paddingVertical: 1,
@@ -210,7 +235,7 @@ export function CardTile({
         <View
           style={{
             borderLeftWidth: 2,
-            borderLeftColor: turn === "human" ? HUMAN_TURN_AMBER : theme.colors.border,
+            borderLeftColor: turn === "human" ? HUMAN_TURN_AMBER : surface.cardBorder,
             paddingLeft: 7,
           }}
         >
@@ -224,18 +249,25 @@ export function CardTile({
       ) : null}
 
       {/* Tags */}
-      {card.tags.length > 0 ? (
+      {card.tags.length > 0 || card.shape === "grab-bag" ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
-          {card.tags.map((tag) => (
+          {card.shape === "grab-bag" ? (
             <View
-              key={tag}
               style={{
-                backgroundColor: theme.colors.surface2,
-                borderRadius: 5,
-                paddingHorizontal: 6,
-                paddingVertical: 2,
+                ...chipStyle,
+                backgroundColor: "transparent",
+                borderWidth: 1,
+                borderColor: surface.cardBorder,
+                paddingVertical: 1,
               }}
             >
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+                Grab-bag
+              </Text>
+            </View>
+          ) : null}
+          {card.tags.map((tag) => (
+            <View key={tag} style={chipStyle}>
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "500" }}>
                 #{tag}
               </Text>
@@ -244,111 +276,89 @@ export function CardTile({
         </View>
       ) : null}
 
-      {/* Quick actions footer */}
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          paddingTop: 4,
-          borderTopWidth: 1,
-          borderTopColor: `${theme.colors.border}80`,
-        }}
-      >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-          <Pressable
-            disabled={!prevStatus}
-            onPress={(event) => {
-              event.stopPropagation();
-              if (prevStatus) onMoveStatus(prevStatus);
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Move card left"
-            style={{
-              padding: 4,
-              borderRadius: 5,
-              backgroundColor: prevStatus ? theme.colors.surface1 : "transparent",
-              opacity: prevStatus ? 1 : 0.25,
-            }}
-          >
-            <Icon name="ChevronLeft" size={13} color={theme.colors.foregroundMuted} />
-          </Pressable>
-          <Pressable
-            disabled={!nextStatus}
-            onPress={(event) => {
-              event.stopPropagation();
-              if (nextStatus) onMoveStatus(nextStatus);
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Move card right"
-            style={{
-              padding: 4,
-              borderRadius: 5,
-              backgroundColor: nextStatus ? theme.colors.surface1 : "transparent",
-              opacity: nextStatus ? 1 : 0.25,
-            }}
-          >
-            <Icon name="ChevronRight" size={13} color={theme.colors.foregroundMuted} />
-          </Pressable>
-          <Pressable
-            disabled={!canMoveUp}
-            onPress={(event) => {
-              event.stopPropagation();
-              if (canMoveUp) onMoveOrder("up");
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Move card higher priority"
-            style={{
-              padding: 4,
-              borderRadius: 5,
-              backgroundColor: canMoveUp ? theme.colors.surface1 : "transparent",
-              opacity: canMoveUp ? 1 : 0.25,
-            }}
-          >
-            <Icon name="ArrowUp" size={12} color={theme.colors.foregroundMuted} />
-          </Pressable>
-          <Pressable
-            disabled={!canMoveDown}
-            onPress={(event) => {
-              event.stopPropagation();
-              if (canMoveDown) onMoveOrder("down");
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Move card lower priority"
-            style={{
-              padding: 4,
-              borderRadius: 5,
-              backgroundColor: canMoveDown ? theme.colors.surface1 : "transparent",
-              opacity: canMoveDown ? 1 : 0.25,
-            }}
-          >
-            <Icon name="ArrowDown" size={12} color={theme.colors.foregroundMuted} />
-          </Pressable>
-        </View>
-
-        <Pressable
-          onPress={(event) => {
-            event.stopPropagation();
-            onSendToAgent();
-          }}
-          accessibilityRole="button"
-          accessibilityLabel={`Send ${card.id} to agent`}
+      {/* Footer: move controls (layouts without drag-and-drop) */}
+      {showMoveControls ? (
+        <View
           style={{
             flexDirection: "row",
             alignItems: "center",
-            gap: 4,
-            paddingHorizontal: 7,
-            paddingVertical: 3,
-            borderRadius: 5,
-            backgroundColor: theme.colors.surface1,
+            paddingTop: 4,
+            borderTopWidth: 1,
+            borderTopColor: `${theme.colors.border}80`,
           }}
         >
-          <Icon name="Sparkles" size={11} color={theme.colors.accent} />
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
-            Agent
-          </Text>
-        </Pressable>
-      </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+            <Pressable
+              disabled={!prevStatus}
+              onPress={(event) => {
+                event.stopPropagation();
+                if (prevStatus) onMoveStatus(prevStatus);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Move card left"
+              style={{
+                padding: 4,
+                borderRadius: 5,
+                backgroundColor: prevStatus ? theme.colors.surface1 : "transparent",
+                opacity: prevStatus ? 1 : 0.25,
+              }}
+            >
+              <Icon name="ChevronLeft" size={13} color={theme.colors.foregroundMuted} />
+            </Pressable>
+            <Pressable
+              disabled={!nextStatus}
+              onPress={(event) => {
+                event.stopPropagation();
+                if (nextStatus) onMoveStatus(nextStatus);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Move card right"
+              style={{
+                padding: 4,
+                borderRadius: 5,
+                backgroundColor: nextStatus ? theme.colors.surface1 : "transparent",
+                opacity: nextStatus ? 1 : 0.25,
+              }}
+            >
+              <Icon name="ChevronRight" size={13} color={theme.colors.foregroundMuted} />
+            </Pressable>
+            <Pressable
+              disabled={!canMoveUp}
+              onPress={(event) => {
+                event.stopPropagation();
+                if (canMoveUp) onMoveOrder("up");
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Move card higher priority"
+              style={{
+                padding: 4,
+                borderRadius: 5,
+                backgroundColor: canMoveUp ? theme.colors.surface1 : "transparent",
+                opacity: canMoveUp ? 1 : 0.25,
+              }}
+            >
+              <Icon name="ArrowUp" size={12} color={theme.colors.foregroundMuted} />
+            </Pressable>
+            <Pressable
+              disabled={!canMoveDown}
+              onPress={(event) => {
+                event.stopPropagation();
+                if (canMoveDown) onMoveOrder("down");
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Move card lower priority"
+              style={{
+                padding: 4,
+                borderRadius: 5,
+                backgroundColor: canMoveDown ? theme.colors.surface1 : "transparent",
+                opacity: canMoveDown ? 1 : 0.25,
+              }}
+            >
+              <Icon name="ArrowDown" size={12} color={theme.colors.foregroundMuted} />
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
     </Pressable>
   );
 }

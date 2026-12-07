@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useComposers } from "@getpaseo/plugin/client";
 import { Icon, Loading, ScrollView, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import {
   AGENT_CARDS_METADATA_KEY,
   AGENT_CARD_METADATA_KEY,
@@ -17,9 +17,10 @@ import {
 } from "../shared/boards";
 import { BoardConfigModal } from "./BoardConfigModal";
 import { CardModal } from "./CardModal";
-import { CardTile, HUMAN_TURN_AMBER } from "./CardTile";
+import { CardTile, HUMAN_TURN_AMBER, boardSurfaces } from "./CardTile";
 import { StatusDot, getStatusVisual } from "./StatusDot";
 import { useBoardsActions, useBoardsSnapshot } from "./useBoardsData";
+import { cardKey, useCardDrag, type DropTarget } from "./useCardDrag";
 
 interface BoardViewProps {
   scopedBoardSlug: string | null;
@@ -139,6 +140,32 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
     }
     return map;
   }, [filteredCards]);
+
+  const handleDrop = async (card: Card, target: DropTarget) => {
+    const key = cardKey(card);
+    const originalIndex = cardsByStatus[card.status].findIndex((c) => cardKey(c) === key);
+    if (target.status === card.status && target.index === originalIndex) return;
+    const column = cardsByStatus[target.status].filter((c) => cardKey(c) !== key);
+    column.splice(target.index, 0, card);
+    try {
+      await actions.reorderCard.mutateAsync({
+        boardSlug: card.boardSlug,
+        id: card.id,
+        targetStatus: target.status,
+        orderedIdsInColumn: column.map((item) => ({ boardSlug: item.boardSlug, id: item.id })),
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to move card.");
+    }
+  };
+
+  // Drag cards between and within columns on the wide (desktop) board; arrows elsewhere.
+  const dragEnabled = !compact && Platform.OS === "web";
+  const cardDrag = useCardDrag({
+    enabled: dragEnabled,
+    cardsByStatus,
+    onDrop: (card, target) => void handleDrop(card, target),
+  });
 
   const editingCard = useMemo(() => {
     if (!editingCardKey) return null;
@@ -319,14 +346,26 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
       col.id === "done" ? cards.filter((c) => !c.archived).length : 0;
     const isAddingHere = addingColumn === col.id;
 
+    const dropTarget = cardDrag.drag?.target?.status === col.id ? cardDrag.drag.target : null;
+    const draggingKey = cardDrag.drag ? cardKey(cardDrag.drag.card) : null;
+    const dropIndicator = (
+      <View
+        key="drop-indicator"
+        // Net-zero height (2px + 8px gap - 10px margin) so cards don't shift while dragging.
+        style={{ height: 2, marginVertical: -5, borderRadius: 1, backgroundColor: theme.colors.accent }}
+      />
+    );
+    let visibleIndex = 0;
+
     return (
       <View
         key={col.id}
+        ref={dragEnabled ? cardDrag.registerColumn(col.id) : undefined}
         style={{
           width: fullWidth ? "100%" : 284,
           flex: fullWidth ? 1 : undefined,
-          backgroundColor: theme.colors.surface1,
-          borderColor: theme.colors.border,
+          backgroundColor: boardSurfaces(theme).column,
+          borderColor: dropTarget ? theme.colors.accent : theme.colors.border,
           borderWidth: 1,
           borderRadius: 12,
           padding: 10,
@@ -531,31 +570,54 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
               </Text>
             </View>
           ) : (
-            cards.map((card, index) => (
-              <CardTile
-                key={`${card.boardSlug}:${card.id}`}
-                card={card}
-                board={boardMap.get(card.boardSlug)}
-                touchedBoards={card.touches.map((slug) => ({ slug, board: boardMap.get(slug) }))}
-                turn={deriveCardTurn(card, agentTurnCardKeys)}
-                showProjectBadge={isGlobal}
-                canMoveUp={index > 0}
-                canMoveDown={index < cards.length - 1}
-                theme={theme}
-                onPress={() => setEditingCardKey({ boardSlug: card.boardSlug, id: card.id })}
-                onMoveStatus={(nextStatus) => void handleMoveStatus(card, nextStatus)}
-                onMoveOrder={(direction) => void handleMoveOrder(cards, index, direction)}
-                onSendToAgent={() => void handleSendToAgent(card)}
-              />
-            ))
+            cards.map((card, index) => {
+              const key = cardKey(card);
+              const isDragged = key === draggingKey;
+              const showIndicatorBefore =
+                dropTarget !== null && !isDragged && dropTarget.index === visibleIndex;
+              if (!isDragged) visibleIndex += 1;
+              return [
+                showIndicatorBefore ? dropIndicator : null,
+                <View
+                  key={key}
+                  ref={dragEnabled ? cardDrag.registerCard(key) : undefined}
+                  {...cardDrag.panHandlersFor(card)}
+                  style={dragEnabled ? ({ userSelect: "none", cursor: "grab" } as object) : undefined}
+                >
+                  <CardTile
+                    card={card}
+                    board={boardMap.get(card.boardSlug)}
+                    touchedBoards={card.touches.map((slug) => ({ slug, board: boardMap.get(slug) }))}
+                    turn={deriveCardTurn(card, agentTurnCardKeys)}
+                    showProjectBadge={isGlobal}
+                    canMoveUp={index > 0}
+                    canMoveDown={index < cards.length - 1}
+                    showMoveControls={!dragEnabled}
+                    dragging={isDragged}
+                    theme={theme}
+                    onPress={() => {
+                      if (cardDrag.shouldIgnoreClick()) return;
+                      setEditingCardKey({ boardSlug: card.boardSlug, id: card.id });
+                    }}
+                    onMoveStatus={(nextStatus) => void handleMoveStatus(card, nextStatus)}
+                    onMoveOrder={(direction) => void handleMoveOrder(cards, index, direction)}
+                  />
+                </View>,
+              ];
+            })
           )}
+          {dropTarget !== null && dropTarget.index >= visibleIndex && cards.length > 0
+            ? dropIndicator
+            : null}
         </ScrollView>
       </View>
     );
   };
 
+  const ghost = cardDrag.drag;
+
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+    <View ref={cardDrag.rootRef} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       {/* Top Toolbar */}
       <View
         style={{
@@ -1296,6 +1358,40 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
           {CANONICAL_COLUMNS.map((col) => renderColumn(col, false))}
         </ScrollView>
       )}
+
+      {/* Card following the pointer while dragging */}
+      {ghost ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            left: ghost.x,
+            top: ghost.y,
+            width: ghost.width,
+            zIndex: 40,
+            transform: [{ rotate: "1.5deg" }],
+            shadowColor: "#000",
+            shadowOpacity: 0.35,
+            shadowRadius: 14,
+            shadowOffset: { width: 0, height: 6 },
+          }}
+        >
+          <CardTile
+            card={ghost.card}
+            board={boardMap.get(ghost.card.boardSlug)}
+            touchedBoards={ghost.card.touches.map((slug) => ({ slug, board: boardMap.get(slug) }))}
+            turn={deriveCardTurn(ghost.card, agentTurnCardKeys)}
+            showProjectBadge={isGlobal}
+            canMoveUp={false}
+            canMoveDown={false}
+            showMoveControls={false}
+            theme={theme}
+            onPress={() => undefined}
+            onMoveStatus={() => undefined}
+            onMoveOrder={() => undefined}
+          />
+        </View>
+      ) : null}
 
       {/* Card Detail Modal */}
       <CardModal
