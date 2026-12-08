@@ -6,6 +6,7 @@ import {
   BOARD_PALETTE,
   DEFAULT_CARD_SHAPE,
   normalizeAsk,
+  normalizeCardDate,
   normalizeTags,
   normalizeTouches,
   slugifyBoardName,
@@ -421,6 +422,8 @@ export class BoardsStore {
     shape?: CardShape;
     touches?: string[];
     ask?: string | null;
+    start?: string | null;
+    target?: string | null;
     tags?: string[];
     body?: string;
     position?: "top" | "bottom";
@@ -460,6 +463,8 @@ export class BoardsStore {
       shape: input.shape ?? DEFAULT_CARD_SHAPE,
       touches: normalizeTouches(input.touches ?? [], board.slug),
       ask: normalizeAsk(input.ask),
+      start: normalizeCardDate(input.start),
+      target: normalizeCardDate(input.target),
       order,
       tags: normalizeTags(input.tags ?? []),
       archived: false,
@@ -489,6 +494,10 @@ export class BoardsStore {
     touches?: string[];
     /** `null` clears the ask; `undefined` leaves it unchanged. */
     ask?: string | null;
+    /** `null` clears the start date; `undefined` leaves it unchanged. */
+    start?: string | null;
+    /** `null` clears the target date; `undefined` leaves it unchanged. */
+    target?: string | null;
     order?: number;
     tags?: string[];
     archived?: boolean;
@@ -521,6 +530,8 @@ export class BoardsStore {
           ? normalizeTouches(input.touches, existing.boardSlug)
           : existing.touches,
       ask: input.ask !== undefined ? normalizeAsk(input.ask) : existing.ask,
+      start: input.start !== undefined ? normalizeCardDate(input.start) : existing.start,
+      target: input.target !== undefined ? normalizeCardDate(input.target) : existing.target,
       order: nextOrder,
       tags: input.tags !== undefined ? normalizeTags(input.tags) : existing.tags,
       archived: input.archived ?? existing.archived,

@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useComposers } from "@getpaseo/plugin/client";
 import { Icon, Loading, ScrollView, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import {
   AGENT_CARDS_METADATA_KEY,
@@ -16,6 +16,7 @@ import {
   type CardStatus,
 } from "../shared/boards";
 import { BoardConfigModal } from "./BoardConfigModal";
+import { CalendarView } from "./CalendarView";
 import { CardModal } from "./CardModal";
 import { CardTile, HUMAN_TURN_AMBER, boardSurfaces } from "./CardTile";
 import { StatusDot, getStatusVisual } from "./StatusDot";
@@ -28,10 +29,54 @@ interface BoardViewProps {
   compact: boolean;
 }
 
+type BoardViewMode = "board" | "calendar";
+
+const persistedViewModes = new Map<string, BoardViewMode>();
+
+function viewModeStorageKey(scopedBoardSlug: string | null): string {
+  return `boards-of-paseo:viewMode:${scopedBoardSlug ?? "__global__"}`;
+}
+
+function readPersistedViewMode(scopedBoardSlug: string | null): BoardViewMode {
+  const key = viewModeStorageKey(scopedBoardSlug);
+  const cached = persistedViewModes.get(key);
+  if (cached) return cached;
+  try {
+    const raw = (globalThis as { localStorage?: Storage }).localStorage?.getItem(key);
+    if (raw === "board" || raw === "calendar") {
+      persistedViewModes.set(key, raw);
+      return raw;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return "board";
+}
+
+function writePersistedViewMode(scopedBoardSlug: string | null, mode: BoardViewMode): void {
+  const key = viewModeStorageKey(scopedBoardSlug);
+  persistedViewModes.set(key, mode);
+  try {
+    (globalThis as { localStorage?: Storage }).localStorage?.setItem(key, mode);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
   const toast = useToast();
   const focusedComposers = useComposers({ focused: true });
 
+  const [viewMode, setViewModeState] = useState<BoardViewMode>(() =>
+    readPersistedViewMode(scopedBoardSlug),
+  );
+  useEffect(() => {
+    setViewModeState(readPersistedViewMode(scopedBoardSlug));
+  }, [scopedBoardSlug]);
+  const setViewMode = (mode: BoardViewMode) => {
+    setViewModeState(mode);
+    writePersistedViewMode(scopedBoardSlug, mode);
+  };
   const [includeArchived, setIncludeArchived] = useState(false);
   const [selectedProjects, setSelectedProjects] = useState<string[]>([]);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -160,7 +205,7 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
   };
 
   // Drag cards between and within columns on the wide (desktop) board; arrows elsewhere.
-  const dragEnabled = !compact && Platform.OS === "web";
+  const dragEnabled = viewMode === "board" && !compact && Platform.OS === "web";
   const cardDrag = useCardDrag({
     enabled: dragEnabled,
     cardsByStatus,
@@ -224,6 +269,22 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
       });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to move card.");
+    }
+  };
+
+  const handleUpdateCardDates = async (
+    card: Card,
+    nextDates: { start: string | null; target: string | null },
+  ) => {
+    try {
+      await actions.updateCard.mutateAsync({
+        boardSlug: card.boardSlug,
+        id: card.id,
+        start: nextDates.start,
+        target: nextDates.target,
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to update card schedule.");
     }
   };
 
@@ -720,6 +781,49 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
               </View>
 
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                {/* Compact Board / Calendar toggle */}
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    borderRadius: 7,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    backgroundColor: theme.colors.surface1,
+                    padding: 2,
+                    gap: 2,
+                  }}
+                >
+                  {(
+                    [
+                      { id: "board", icon: "Kanban", label: "Board view" },
+                      { id: "calendar", icon: "Calendar", label: "Calendar view" },
+                    ] as const
+                  ).map((item) => {
+                    const active = viewMode === item.id;
+                    return (
+                      <Pressable
+                        key={item.id}
+                        onPress={() => setViewMode(item.id)}
+                        accessibilityRole="button"
+                        accessibilityLabel={item.label}
+                        style={{
+                          paddingHorizontal: 6,
+                          paddingVertical: 4,
+                          borderRadius: 5,
+                          backgroundColor: active ? theme.colors.accent : "transparent",
+                        }}
+                      >
+                        <Icon
+                          name={item.icon}
+                          size={13}
+                          color={active ? theme.colors.accentForeground : theme.colors.foregroundMuted}
+                        />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
                 <Pressable
                   onPress={() => setMobileSearchOpen(true)}
                   accessibilityRole="button"
@@ -918,6 +1022,61 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
             </View>
 
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              {/* Board / Calendar view switcher */}
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  borderRadius: 7,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface1,
+                  padding: 2,
+                  gap: 2,
+                }}
+              >
+                {(
+                  [
+                    { id: "board", icon: "Kanban", label: "Board" },
+                    { id: "calendar", icon: "Calendar", label: "Calendar" },
+                  ] as const
+                ).map((item) => {
+                  const active = viewMode === item.id;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      onPress={() => setViewMode(item.id)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Switch to ${item.label} view`}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 5,
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        borderRadius: 5,
+                        backgroundColor: active ? theme.colors.accent : "transparent",
+                      }}
+                    >
+                      <Icon
+                        name={item.icon}
+                        size={12}
+                        color={active ? theme.colors.accentForeground : theme.colors.foregroundMuted}
+                      />
+                      <Text
+                        style={{
+                          color: active ? theme.colors.accentForeground : theme.colors.foregroundMuted,
+                          fontSize: 12,
+                          fontWeight: active ? "700" : "500",
+                        }}
+                      >
+                        {item.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
               <View
                 style={{
                   flexDirection: "row",
@@ -1297,6 +1456,17 @@ export function BoardView({ scopedBoardSlug, theme, compact }: BoardViewProps) {
             </Text>
           </Pressable>
         </View>
+      ) : viewMode === "calendar" ? (
+        <CalendarView
+          cards={filteredCards}
+          boardMap={boardMap}
+          agentTurnCardKeys={agentTurnCardKeys}
+          showProjectBadge={isGlobal}
+          theme={theme}
+          compact={compact}
+          onPressCard={(card) => setEditingCardKey({ boardSlug: card.boardSlug, id: card.id })}
+          onUpdateCardDates={handleUpdateCardDates}
+        />
       ) : compact ? (
         /* Compact / Mobile: segmented stage tabs + single column */
         <View style={{ flex: 1, paddingHorizontal: 10, paddingTop: 7, paddingBottom: 10, gap: 7 }}>

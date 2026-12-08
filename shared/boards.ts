@@ -222,6 +222,30 @@ export function normalizeAsk(raw: unknown): string | null {
   return value;
 }
 
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})/;
+
+/** Normalizes a calendar date to `YYYY-MM-DD`, or `null` if blank/invalid. */
+export function normalizeCardDate(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "null" || trimmed === "~") return null;
+  const match = ISO_DATE_RE.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() + 1 !== month ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
 export function getColumnByStatus(status: CardStatus): ColumnDefinition {
   return CANONICAL_COLUMNS.find((col) => col.id === status) ?? CANONICAL_COLUMNS[0];
 }
@@ -299,6 +323,10 @@ export const CardSchema = z.object({
   shape: z.enum(CARD_SHAPES),
   touches: z.array(z.string()),
   ask: z.string().nullable(),
+  /** Human-only scheduling intent (`YYYY-MM-DD`): when to pick this up. */
+  start: z.string().nullable(),
+  /** Human-only scheduling intent (`YYYY-MM-DD`): rough target ship date. */
+  target: z.string().nullable(),
   order: z.number(),
   tags: z.array(z.string()),
   archived: z.boolean(),
@@ -403,6 +431,8 @@ export const createCardRpc = defineRpc({
     shape: z.enum(CARD_SHAPES).optional(),
     touches: z.array(z.string()).optional(),
     ask: z.string().nullable().optional(),
+    start: z.string().nullable().optional(),
+    target: z.string().nullable().optional(),
     tags: z.array(z.string()).optional(),
     body: z.string().optional(),
     position: z.enum(["top", "bottom"]).optional(),
@@ -422,6 +452,8 @@ export const updateCardRpc = defineRpc({
     shape: z.enum(CARD_SHAPES).optional(),
     touches: z.array(z.string()).optional(),
     ask: z.string().nullable().optional(),
+    start: z.string().nullable().optional(),
+    target: z.string().nullable().optional(),
     order: z.number().optional(),
     tags: z.array(z.string()).optional(),
     archived: z.boolean().optional(),

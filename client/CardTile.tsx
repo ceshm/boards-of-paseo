@@ -8,6 +8,7 @@ import {
   type CardStatus,
   type CardTurn,
 } from "../shared/boards";
+import { formatCardScheduleLabel, isCardOverdue, todayIsoDate } from "../shared/calendar";
 
 export const HUMAN_TURN_AMBER = "#F59E0B";
 
@@ -104,6 +105,8 @@ export function CardTile({
   const surface = boardSurfaces(theme);
   const touchDots = touchedBoards.slice(0, MAX_TOUCH_DOTS);
   const hiddenTouches = touchedBoards.length - touchDots.length;
+  const scheduleLabel = formatCardScheduleLabel(card);
+  const overdue = isCardOverdue(card, todayIsoDate());
   const chipStyle = {
     backgroundColor: surface.chip,
     borderRadius: 5,
@@ -248,9 +251,37 @@ export function CardTile({
         </View>
       ) : null}
 
-      {/* Tags */}
-      {card.tags.length > 0 || card.shape === "grab-bag" ? (
+      {/* Tags & schedule */}
+      {scheduleLabel || card.tags.length > 0 || card.shape === "grab-bag" ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+          {scheduleLabel ? (
+            <View
+              style={{
+                ...chipStyle,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                backgroundColor: overdue ? `${theme.colors.statusWarning}22` : surface.chip,
+                borderWidth: overdue ? 1 : 0,
+                borderColor: overdue ? `${theme.colors.statusWarning}66` : "transparent",
+              }}
+            >
+              <Icon
+                name="Calendar"
+                size={10}
+                color={overdue ? theme.colors.statusWarning : theme.colors.foregroundMuted}
+              />
+              <Text
+                style={{
+                  color: overdue ? theme.colors.statusWarning : theme.colors.foregroundMuted,
+                  fontSize: 11,
+                  fontWeight: overdue ? "600" : "500",
+                }}
+              >
+                {scheduleLabel}
+              </Text>
+            </View>
+          ) : null}
           {card.shape === "grab-bag" ? (
             <View
               style={{

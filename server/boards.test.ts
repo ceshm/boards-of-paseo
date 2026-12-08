@@ -17,10 +17,20 @@ import {
   findCardIdInText,
   findCardPathsInText,
   mergeAgentCardLinks,
+  normalizeCardDate,
   pickFocalCard,
   removeAgentCardLink,
   statusDotSvg,
 } from "../shared/boards";
+import {
+  buildContinuousWeeks,
+  computeDatesForCalendarDrag,
+  formatCardScheduleLabel,
+  getCardScheduleKind,
+  isCardOverdue,
+  isWeekendOnlyCard,
+  layoutWeekSegments,
+} from "../shared/calendar";
 import { extractCardsFromShellCommand } from "./agent-integration";
 import { normalizeGitRemote } from "./git";
 import { parseCardMarkdown, serializeCardMarkdown } from "./markdown";
@@ -35,6 +45,8 @@ describe("markdown frontmatter round-trip", () => {
       shape: "grab-bag",
       touches: ["ancana-api", "gutenberg"],
       ask: "Check the totals: does the CSV match?",
+      start: "2026-12-08",
+      target: "2026-12-12",
       order: 2500,
       tags: ["#Billing-V2", "q4", "billing-v2"],
       archived: false,
@@ -58,6 +70,8 @@ describe("markdown frontmatter round-trip", () => {
     assert.equal(parsed.shape, "grab-bag");
     assert.deepEqual(parsed.touches, ["ancana-api", "gutenberg"]);
     assert.equal(parsed.ask, "Check the totals: does the CSV match?");
+    assert.equal(parsed.start, "2026-12-08");
+    assert.equal(parsed.target, "2026-12-12");
     assert.deepEqual(parsed.tags, ["billing-v2", "q4"]);
     assert.equal(parsed.archived, false);
     assert.equal(parsed.body, "## Scope\n- Export CSV\n- Verify totals");
@@ -218,6 +232,8 @@ describe("composer pill helpers", () => {
         shape: "space" as const,
         touches: [],
         ask: null,
+        start: null,
+        target: null,
         order: 1000,
         tags: [],
         archived: false,
@@ -234,6 +250,8 @@ describe("composer pill helpers", () => {
         shape: "space" as const,
         touches: [],
         ask: null,
+        start: null,
+        target: null,
         order: 2000,
         tags: [],
         archived: false,
@@ -258,6 +276,8 @@ describe("composer pill helpers", () => {
         shape: "space" as const,
         touches: [],
         ask: null,
+        start: null,
+        target: null,
         order: 1000,
         tags: [],
         archived: false,
@@ -274,6 +294,8 @@ describe("composer pill helpers", () => {
         shape: "space" as const,
         touches: [],
         ask: null,
+        start: null,
+        target: null,
         order: 2000,
         tags: [],
         archived: false,
@@ -331,6 +353,8 @@ describe("composer pill helpers", () => {
         shape: "space" as const,
         touches: [],
         ask: null,
+        start: null,
+        target: null,
         order: 1000,
         tags: [],
         archived: false,
@@ -347,6 +371,8 @@ describe("composer pill helpers", () => {
         shape: "space" as const,
         touches: [],
         ask: null,
+        start: null,
+        target: null,
         order: 2000,
         tags: [],
         archived: false,
@@ -363,6 +389,8 @@ describe("composer pill helpers", () => {
         shape: "space" as const,
         touches: [],
         ask: null,
+        start: null,
+        target: null,
         order: 3000,
         tags: [],
         archived: false,
@@ -443,6 +471,8 @@ describe("card model v2", () => {
       shape: "space",
       touches: [],
       ask: null,
+      start: null,
+      target: null,
       order: 1000,
       tags: [],
       archived: false,
@@ -453,6 +483,8 @@ describe("card model v2", () => {
     assert.match(serialized, /^shape: space$/m);
     assert.doesNotMatch(serialized, /^touches:/m);
     assert.doesNotMatch(serialized, /^ask:/m);
+    assert.doesNotMatch(serialized, /^start:/m);
+    assert.doesNotMatch(serialized, /^target:/m);
   });
 
   it("derives whose turn it is from status and running linked agents", () => {
@@ -508,6 +540,240 @@ describe("card model v2", () => {
       assert.deepEqual(reloaded.touches, ["ancana-api", "gutenberg"]);
     } finally {
       store.dispose?.();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("calendar dates and layout", () => {
+  const makeCard = (
+    overrides: Partial<{
+      id: string;
+      status: "backlog" | "todo" | "in_progress" | "release" | "done";
+      start: string | null;
+      target: string | null;
+      order: number;
+      archived: boolean;
+    }>,
+  ) => ({
+    id: overrides.id ?? "TOYO-1",
+    boardSlug: "toyota",
+    title: overrides.id ?? "Sample card",
+    status: overrides.status ?? "todo",
+    shape: "space" as const,
+    touches: [],
+    ask: null,
+    start: overrides.start ?? null,
+    target: overrides.target ?? null,
+    order: overrides.order ?? 1000,
+    tags: [],
+    archived: overrides.archived ?? false,
+    body: "",
+    createdAt: "2026-12-08T00:00:00.000Z",
+    updatedAt: "2026-12-08T00:00:00.000Z",
+    filePath: "/tmp/TOYO-1.md",
+  });
+
+  it("normalizes valid ISO dates and rejects invalid calendar dates", () => {
+    assert.equal(normalizeCardDate("2026-12-08"), "2026-12-08");
+    assert.equal(normalizeCardDate("2026-12-08T15:30:00Z"), "2026-12-08");
+    assert.equal(normalizeCardDate("2026-02-30"), null);
+    assert.equal(normalizeCardDate("not-a-date"), null);
+    assert.equal(normalizeCardDate("null"), null);
+    assert.equal(normalizeCardDate(""), null);
+    assert.equal(normalizeCardDate(null), null);
+  });
+
+  it("classifies all four schedule states and overdue checks accurately", () => {
+    assert.equal(getCardScheduleKind({ start: null, target: null }), "unscheduled");
+    assert.equal(getCardScheduleKind({ start: "2026-12-08", target: null }), "start_only");
+    assert.equal(getCardScheduleKind({ start: null, target: "2026-12-12" }), "target_only");
+    assert.equal(getCardScheduleKind({ start: "2026-12-08", target: "2026-12-12" }), "range");
+
+    assert.equal(formatCardScheduleLabel({ start: "2026-12-08", target: null }), "Dec 8 →");
+    assert.equal(formatCardScheduleLabel({ start: null, target: "2026-12-12" }), "By Dec 12");
+    assert.equal(formatCardScheduleLabel({ start: "2026-12-08", target: "2026-12-12" }), "Dec 8 – Dec 12");
+
+    assert.equal(isCardOverdue(makeCard({ status: "in_progress", target: "2026-12-07" }), "2026-12-08"), true);
+    assert.equal(isCardOverdue(makeCard({ status: "in_progress", target: "2026-12-08" }), "2026-12-08"), false);
+    assert.equal(isCardOverdue(makeCard({ status: "done", target: "2026-12-01" }), "2026-12-08"), false);
+    assert.equal(isCardOverdue(makeCard({ status: "todo", start: "2026-12-01", target: null }), "2026-12-08"), false);
+  });
+
+  it("annotates Airbnb-style stepped month boundaries across continuous weeks", () => {
+    // Week containing Thu Jan 1, 2027: Mon Dec 28 .. Sun Jan 3
+    const weeks = buildContinuousWeeks("2026-12-28", "2027-01-10");
+    assert.equal(weeks.length, 2);
+    const transitionWeek = weeks[0];
+    assert.equal(transitionWeek.weekStartIso, "2026-12-28");
+    const jan1 = transitionWeek.days.find((d) => d.iso === "2027-01-01")!;
+    assert.equal(jan1.dayOfWeek, 4); // Friday (2027-01-01 is Friday)
+    assert.equal(jan1.isFirstOfMonth, true);
+    assert.equal(jan1.monthStartsOnLeft, true);
+    assert.equal(jan1.monthStartsOnTop, true);
+
+    const dec31 = transitionWeek.days.find((d) => d.iso === "2026-12-31")!;
+    assert.equal(dec31.monthStartsOnLeft, false);
+    assert.equal(dec31.monthStartsOnTop, false);
+    assert.notEqual(dec31.monthParity, jan1.monthParity);
+
+    // Second week: Mon Jan 4..Thu Jan 7 have monthStartsOnTop=true (Dec 28..31 above them);
+    // Fri Jan 8..Sun Jan 10 have monthStartsOnTop=false (Jan 1..3 above them).
+    const secondWeek = weeks[1];
+    assert.equal(secondWeek.days.find((d) => d.iso === "2027-01-07")!.monthStartsOnTop, true);
+    assert.equal(secondWeek.days.find((d) => d.iso === "2027-01-08")!.monthStartsOnTop, false);
+  });
+
+  it("packs multi-week spanning pills and single-date pills into non-overlapping lanes", () => {
+    const [week1, week2] = buildContinuousWeeks("2026-12-07", "2026-12-20");
+    const cards = [
+      makeCard({ id: "TOYO-1", start: "2026-12-09", target: "2026-12-16" }), // Wed wk1 -> Wed wk2
+      makeCard({ id: "TOYO-2", start: "2026-12-07", target: "2026-12-08" }), // Mon-Tue wk1 (fits same lane!)
+      makeCard({ id: "TOYO-3", start: "2026-12-10", target: null }), // Thu wk1 start_only (overlaps TOYO-1 -> lane 1)
+      makeCard({ id: "TOYO-4", start: null, target: "2026-12-15" }), // Tue wk2 target_only
+    ];
+
+    const layout1 = layoutWeekSegments(week1, cards);
+    assert.equal(layout1.laneCount, 2);
+    const seg1 = layout1.segments.find((s) => s.card.id === "TOYO-1")!;
+    const seg2 = layout1.segments.find((s) => s.card.id === "TOYO-2")!;
+    const seg3 = layout1.segments.find((s) => s.card.id === "TOYO-3")!;
+    assert.equal(seg2.lane, 0);
+    assert.equal(seg1.lane, 0); // Fits after TOYO-2 in lane 0
+    assert.equal(seg1.colStart, 2);
+    assert.equal(seg1.colSpan, 5);
+    assert.equal(seg1.continuesLeft, false);
+    assert.equal(seg1.continuesRight, true);
+    assert.equal(seg3.lane, 1);
+    assert.equal(seg3.kind, "start_only");
+
+    const layout2 = layoutWeekSegments(week2, cards);
+    const seg1w2 = layout2.segments.find((s) => s.card.id === "TOYO-1")!;
+    const seg4w2 = layout2.segments.find((s) => s.card.id === "TOYO-4")!;
+    assert.equal(seg1w2.continuesLeft, true);
+    assert.equal(seg1w2.continuesRight, false);
+    assert.equal(seg1w2.colStart, 0);
+    assert.equal(seg1w2.colSpan, 3);
+    assert.equal(seg4w2.kind, "target_only");
+    assert.equal(seg4w2.lane, 1);
+  });
+
+  it("clips segments to Mon-Fri and detects weekend-only cards when hiding weekends", () => {
+    const [week] = buildContinuousWeeks("2026-12-07", "2026-12-13");
+    const cards = [
+      makeCard({ id: "TOYO-1", start: "2026-12-10", target: "2026-12-13" }), // Thu -> Sun
+      makeCard({ id: "TOYO-2", start: "2026-12-12", target: "2026-12-13" }), // Sat -> Sun only
+      makeCard({ id: "TOYO-3", start: "2026-12-12", target: null }), // Sat only
+    ];
+
+    assert.equal(isWeekendOnlyCard(cards[0]), false);
+    assert.equal(isWeekendOnlyCard(cards[1]), true);
+    assert.equal(isWeekendOnlyCard(cards[2]), true);
+
+    const layout = layoutWeekSegments(week, cards, { hideWeekends: true });
+    assert.equal(layout.segments.length, 1);
+    assert.equal(layout.segments[0].card.id, "TOYO-1");
+    assert.equal(layout.segments[0].colStart, 3); // Thu
+    assert.equal(layout.segments[0].colSpan, 2); // Thu-Fri
+    assert.equal(layout.segments[0].continuesRight, true);
+  });
+
+  it("computes dates for schedule, move, and edge-resize gestures cleanly", () => {
+    // Schedule unscheduled card onto a day -> start_only
+    assert.deepEqual(
+      computeDatesForCalendarDrag({
+        card: { start: null, target: null },
+        mode: "schedule",
+        anchorDate: "2026-12-10",
+        hoverDate: "2026-12-10",
+      }),
+      { start: "2026-12-10", target: null },
+    );
+
+    // Move range shifts both dates
+    assert.deepEqual(
+      computeDatesForCalendarDrag({
+        card: { start: "2026-12-08", target: "2026-12-11" },
+        mode: "move",
+        anchorDate: "2026-12-09",
+        hoverDate: "2026-12-12",
+      }),
+      { start: "2026-12-11", target: "2026-12-14" },
+    );
+
+    // Dragging right edge of a start_only card promotes it to a range
+    assert.deepEqual(
+      computeDatesForCalendarDrag({
+        card: { start: "2026-12-10", target: null },
+        mode: "resize-end",
+        anchorDate: "2026-12-10",
+        hoverDate: "2026-12-14",
+      }),
+      { start: "2026-12-10", target: "2026-12-14" },
+    );
+
+    // Dragging left edge of a target_only card promotes it to a range
+    assert.deepEqual(
+      computeDatesForCalendarDrag({
+        card: { start: null, target: "2026-12-14" },
+        mode: "resize-start",
+        anchorDate: "2026-12-14",
+        hoverDate: "2026-12-11",
+      }),
+      { start: "2026-12-11", target: "2026-12-14" },
+    );
+
+    // Clamps when dragging right edge past start
+    assert.deepEqual(
+      computeDatesForCalendarDrag({
+        card: { start: "2026-12-10", target: "2026-12-14" },
+        mode: "resize-end",
+        anchorDate: "2026-12-14",
+        hoverDate: "2026-12-08",
+      }),
+      { start: "2026-12-10", target: "2026-12-10" },
+    );
+  });
+
+  it("persists, preserves, and clears start/target dates through BoardsStore", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "boards-calendar-"));
+    const store = new BoardsStore();
+    try {
+      await store.setBoardsDir(dir);
+      await store.createBoard({ name: "Toyota", prefix: "TOYO" });
+
+      const created = await store.createCard({
+        boardSlug: "toyota",
+        title: "Ship calendar v1",
+        start: "2026-12-08",
+        target: "2026-12-12",
+      });
+      assert.equal(created.start, "2026-12-08");
+      assert.equal(created.target, "2026-12-12");
+
+      // Unrelated edit preserves dates
+      const renamed = await store.updateCard({
+        boardSlug: "toyota",
+        id: created.id,
+        title: "Ship calendar v1 (updated)",
+      });
+      assert.equal(renamed.start, "2026-12-08");
+      assert.equal(renamed.target, "2026-12-12");
+
+      // Clearing target leaves start_only
+      const startOnly = await store.updateCard({
+        boardSlug: "toyota",
+        id: created.id,
+        target: null,
+      });
+      assert.equal(startOnly.start, "2026-12-08");
+      assert.equal(startOnly.target, null);
+
+      const [reloaded] = await store.listCards({ boardSlug: "toyota" });
+      assert.equal(reloaded.start, "2026-12-08");
+      assert.equal(reloaded.target, null);
+    } finally {
+      store.dispose();
       await fs.rm(dir, { recursive: true, force: true });
     }
   });

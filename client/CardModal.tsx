@@ -13,6 +13,7 @@ import { Pressable, Text, View } from "react-native";
 import {
   CANONICAL_COLUMNS,
   CARD_SHAPES,
+  normalizeCardDate,
   normalizeTag,
   normalizeTags,
   type BoardConfig,
@@ -20,6 +21,13 @@ import {
   type CardShape,
   type CardStatus,
 } from "../shared/boards";
+import {
+  addDays,
+  formatShortDate,
+  isCardOverdue,
+  nextMondayIso,
+  todayIsoDate,
+} from "../shared/calendar";
 import { HUMAN_TURN_AMBER } from "./CardTile";
 import { StatusDot, getStatusVisual } from "./StatusDot";
 
@@ -41,6 +49,8 @@ interface CardModalProps {
     shape: CardShape;
     touches: string[];
     ask: string | null;
+    start: string | null;
+    target: string | null;
     tags: string[];
     body: string;
   }) => Promise<void>;
@@ -69,6 +79,8 @@ export function CardModal({
   const [shape, setShape] = useState<CardShape>("space");
   const [touches, setTouches] = useState<string[]>([]);
   const [ask, setAsk] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [targetDate, setTargetDate] = useState("");
   const [tags, setTags] = useState<string[]>([]);
   const [tagDraft, setTagDraft] = useState("");
   const [tagInputFocused, setTagInputFocused] = useState(false);
@@ -93,6 +105,8 @@ export function CardModal({
     setShape(card.shape);
     setTouches(card.touches);
     setAsk(card.ask ?? "");
+    setStartDate(card.start ?? "");
+    setTargetDate(card.target ?? "");
     setTags(card.tags);
     setTagDraft("");
     setTagInputFocused(false);
@@ -141,6 +155,20 @@ export function CardModal({
       toast.error("Card title cannot be empty.");
       return;
     }
+    const cleanStart = startDate.trim() ? normalizeCardDate(startDate) : null;
+    if (startDate.trim() && !cleanStart) {
+      toast.error("Start date must be a valid YYYY-MM-DD date.");
+      return;
+    }
+    const cleanTarget = targetDate.trim() ? normalizeCardDate(targetDate) : null;
+    if (targetDate.trim() && !cleanTarget) {
+      toast.error("Target date must be a valid YYYY-MM-DD date.");
+      return;
+    }
+    if (cleanStart && cleanTarget && cleanTarget < cleanStart) {
+      toast.error("Target date cannot be earlier than start date.");
+      return;
+    }
     const finalTags = tagDraft.trim() ? normalizeTags([...tags, tagDraft]) : tags;
     await onSave({
       boardSlug: card.boardSlug,
@@ -150,6 +178,8 @@ export function CardModal({
       shape,
       touches,
       ask: ask.trim() ? ask.trim() : null,
+      start: cleanStart,
+      target: cleanTarget,
       tags: finalTags,
       body,
     });
@@ -383,6 +413,238 @@ export function CardModal({
           })}
         </View>
       </View>
+
+      {/* Schedule (human-only personal capacity window) */}
+      {(() => {
+        const today = todayIsoDate();
+        const parsedStart = normalizeCardDate(startDate);
+        const parsedTarget = normalizeCardDate(targetDate);
+        const overdue = isCardOverdue(
+          { status, archived: card.archived, target: parsedTarget },
+          today,
+        );
+        const targetBase = parsedStart ?? today;
+        const nudgeDate = (current: string, delta: number, setter: (v: string) => void) => {
+          const valid = normalizeCardDate(current);
+          setter(addDays(valid ?? today, delta));
+        };
+        const chipBtnStyle = {
+          paddingHorizontal: 7,
+          paddingVertical: 3,
+          borderRadius: 5,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+          backgroundColor: theme.colors.surface1,
+        } as const;
+        return (
+          <View style={{ gap: 6 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Text style={labelStyle}>Schedule</Text>
+                {overdue ? (
+                  <Text style={{ color: theme.colors.statusWarning, fontSize: 11, fontWeight: "600" }}>
+                    · Overdue
+                  </Text>
+                ) : null}
+              </View>
+              {startDate || targetDate ? (
+                <Pressable
+                  onPress={() => {
+                    setStartDate("");
+                    setTargetDate("");
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear schedule dates"
+                  style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 4 }}
+                >
+                  <Icon name="X" size={11} color={theme.colors.foregroundMuted} />
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+                    Clear dates
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            <View style={{ flexDirection: compact ? "column" : "row", gap: 10 }}>
+              {/* Start date */}
+              <View style={{ flex: 1, gap: 5 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+                    Start{parsedStart ? ` · ${formatShortDate(parsedStart)}` : ""}
+                  </Text>
+                  {startDate ? (
+                    <Pressable onPress={() => setStartDate("")} style={{ paddingHorizontal: 2 }}>
+                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>Clear</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  <Pressable
+                    onPress={() => nudgeDate(startDate, -1, setStartDate)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Previous start day"
+                    style={{
+                      padding: 6,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor: theme.colors.border,
+                      backgroundColor: theme.colors.surface1,
+                    }}
+                  >
+                    <Icon name="ChevronLeft" size={13} color={theme.colors.foregroundMuted} />
+                  </Pressable>
+                  <TextInput
+                    value={startDate}
+                    onChangeText={setStartDate}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor={theme.colors.foregroundMuted}
+                    style={{
+                      flex: 1,
+                      color: theme.colors.foreground,
+                      backgroundColor: theme.colors.surface1,
+                      borderColor:
+                        startDate.trim() && !parsedStart
+                          ? theme.colors.statusDanger
+                          : theme.colors.border,
+                      borderWidth: 1,
+                      borderRadius: 7,
+                      paddingHorizontal: 9,
+                      paddingVertical: 6,
+                      fontSize: 12,
+                    }}
+                  />
+                  <Pressable
+                    onPress={() => nudgeDate(startDate, 1, setStartDate)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Next start day"
+                    style={{
+                      padding: 6,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor: theme.colors.border,
+                      backgroundColor: theme.colors.surface1,
+                    }}
+                  >
+                    <Icon name="ChevronRight" size={13} color={theme.colors.foregroundMuted} />
+                  </Pressable>
+                </View>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+                  {[
+                    { label: "Today", value: today },
+                    { label: "Tomorrow", value: addDays(today, 1) },
+                    { label: "Next Mon", value: nextMondayIso(today) },
+                  ].map((preset) => (
+                    <Pressable
+                      key={preset.label}
+                      onPress={() => {
+                        setStartDate(preset.value);
+                        if (parsedTarget && parsedTarget < preset.value) {
+                          setTargetDate(preset.value);
+                        }
+                      }}
+                      style={chipBtnStyle}
+                    >
+                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                        {preset.label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+
+              {/* Target ship date */}
+              <View style={{ flex: 1, gap: 5 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                  <Text
+                    style={{
+                      color: overdue ? theme.colors.statusWarning : theme.colors.foregroundMuted,
+                      fontSize: 11,
+                      fontWeight: "600",
+                    }}
+                  >
+                    Target ship{parsedTarget ? ` · ${formatShortDate(parsedTarget)}` : ""}
+                  </Text>
+                  {targetDate ? (
+                    <Pressable onPress={() => setTargetDate("")} style={{ paddingHorizontal: 2 }}>
+                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>Clear</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  <Pressable
+                    onPress={() => nudgeDate(targetDate, -1, setTargetDate)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Previous target day"
+                    style={{
+                      padding: 6,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor: theme.colors.border,
+                      backgroundColor: theme.colors.surface1,
+                    }}
+                  >
+                    <Icon name="ChevronLeft" size={13} color={theme.colors.foregroundMuted} />
+                  </Pressable>
+                  <TextInput
+                    value={targetDate}
+                    onChangeText={setTargetDate}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor={theme.colors.foregroundMuted}
+                    style={{
+                      flex: 1,
+                      color: theme.colors.foreground,
+                      backgroundColor: theme.colors.surface1,
+                      borderColor:
+                        targetDate.trim() && !parsedTarget
+                          ? theme.colors.statusDanger
+                          : overdue
+                            ? theme.colors.statusWarning
+                            : theme.colors.border,
+                      borderWidth: 1,
+                      borderRadius: 7,
+                      paddingHorizontal: 9,
+                      paddingVertical: 6,
+                      fontSize: 12,
+                    }}
+                  />
+                  <Pressable
+                    onPress={() => nudgeDate(targetDate, 1, setTargetDate)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Next target day"
+                    style={{
+                      padding: 6,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor: theme.colors.border,
+                      backgroundColor: theme.colors.surface1,
+                    }}
+                  >
+                    <Icon name="ChevronRight" size={13} color={theme.colors.foregroundMuted} />
+                  </Pressable>
+                </View>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+                  {[
+                    { label: "Today", value: today },
+                    { label: "+2d", value: addDays(targetBase, 2) },
+                    { label: "+5d", value: addDays(targetBase, 5) },
+                    { label: "+1w", value: addDays(targetBase, 7) },
+                  ].map((preset) => (
+                    <Pressable
+                      key={preset.label}
+                      onPress={() => setTargetDate(preset.value)}
+                      style={chipBtnStyle}
+                    >
+                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                        {preset.label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            </View>
+          </View>
+        );
+      })()}
 
       {/* Touches: other projects this card changes. Collapsed to the selected ones. */}
       {otherBoards.length > 0 ? (

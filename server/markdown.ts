@@ -2,6 +2,7 @@ import {
   CARD_STATUSES,
   DEFAULT_CARD_SHAPE,
   normalizeAsk,
+  normalizeCardDate,
   normalizeCardShape,
   normalizeTags,
   normalizeTouches,
@@ -186,6 +187,8 @@ export function serializeCardMarkdown(card: Omit<Card, "boardSlug" | "filePath">
       ? [`touches: [${card.touches.map(formatScalar).join(", ")}]`]
       : []),
     ...(card.ask ? [`ask: ${formatScalar(card.ask)}`] : []),
+    ...(card.start ? [`start: ${card.start}`] : []),
+    ...(card.target ? [`target: ${card.target}`] : []),
     `order: ${Number.isFinite(card.order) ? card.order : 1000}`,
     `tags: ${formattedTags}`,
     `archived: ${card.archived ? "true" : "false"}`,
@@ -238,6 +241,8 @@ export function parseCardMarkdown(input: {
     input.boardSlug,
   );
   const ask = normalizeAsk(str("ask"));
+  const start = normalizeCardDate(str("start"));
+  const target = normalizeCardDate(str("target"));
 
   const rawArchived = str("archived")?.toLowerCase();
   const archived = rawArchived === "true" || rawArchived === "1" || rawArchived === "yes";
@@ -253,6 +258,8 @@ export function parseCardMarkdown(input: {
     shape,
     touches,
     ask,
+    start,
+    target,
     order,
     tags,
     archived,

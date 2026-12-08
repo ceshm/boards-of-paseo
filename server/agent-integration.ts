@@ -486,6 +486,7 @@ export function registerBoardsAgentHook(
       "- Move a card to in_progress when work starts. It stays there through every round of agent work and user feedback; never bounce it between columns per round.",
       "- When you stop and hand back, update the card: a Log line, the checklists, and a one-line `ask` saying exactly what you need from the user (a check, a decision, an approval, credentials). Clear `ask` (null) once it is answered.",
       "- Move to release only when the user explicitly accepts the work AND it is merged. Move to done only when every Rollout item is ticked (or there is none). If rollout needs code changes, move it back to in_progress. Never move to release or done on your own judgement.",
+      "- Optional `start` and `target` dates in card frontmatter are human-only scheduling notes for personal capacity. Never set, edit, or estimate them, and never cut corners or alter engineering scope based on them.",
       "",
       "### Creating and shaping cards",
       "- A card is an outcome the user can accept in one go. Small tasks are checklist lines inside a card, never their own card.",
